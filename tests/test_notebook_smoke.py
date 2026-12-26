@@ -14,6 +14,7 @@ def test_notebook_executes_on_fixtures(tmp_path):
         "TEAMS_PATH": str(ROOT / "tests/fixtures/teams.yml"),
         "TEAMS_DIR": str(ROOT / "tests/fixtures/teams"),
         "PROCESSED_DIR": str(tmp_path / "processed"),
+        "REPORTS_DIR": str(tmp_path / "reports"),
     }
     out = tmp_path / "out.ipynb"
     r = subprocess.run(
@@ -27,3 +28,7 @@ def test_notebook_executes_on_fixtures(tmp_path):
     processed = tmp_path / "processed"
     for name in ("tickets.csv", "prs.csv", "pr_comments_classified.csv", "ticket_comments_classified.csv"):
         assert (processed / name).exists()
+    report_html = tmp_path / "reports" / "team-a-2026-01.html"
+    assert report_html.exists()
+    text = report_html.read_text(encoding="utf-8")
+    assert "<svg" in text and "team-a" in text

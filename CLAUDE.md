@@ -25,12 +25,19 @@ Run notebook headless (all params are env vars; defaults team = first in `teams.
 TEAM=team-a MONTH=2026-01 .venv/Scripts/python -m jupyter nbconvert --to notebook --execute analysis.ipynb --output-dir /tmp --output out.ipynb
 ```
 
+Generate demo data and run the notebook on it (no real credentials needed):
+
+```bash
+.venv/Scripts/python make_demo_data.py --out demo --teams 2 --months 6 --seed 42
+DATA_DIR=demo/raw TEAMS_PATH=demo/teams.yml TEAMS_DIR=demo/teams .venv/Scripts/python -m jupyter nbconvert --to notebook --execute analysis.ipynb --output-dir demo --output demo.ipynb
+```
+
 ## Architecture
 
 Two-stage pipeline, local-only (no LLM/external analysis API):
 
 1. **Fetch** — `fetch.py` calls REST APIs directly with `requests` (Azure DevOps, GitHub github.com, Backlog Nulab, Jira Cloud), maps raw API objects to a common record schema via `map_*` functions, and writes `data/raw/<source>.json`. PR sources (`azure`, `github`) hold `{"prs": [...], "pr_comments": [...]}`; ticket sources (`backlog`, `jira`) hold `{"tickets": [...], "ticket_comments": [...]}`. Connectors take credentials and an optional `http` adapter as parameters (read from env only in `main`); shared helpers: `request_json` (retry on 429/5xx), `fetch_window`, `github_list`, `jira_comments`, `before_end`.
-2. **Analyze** — `metrics/` holds pure, tested functions; `analysis.ipynb` is only a display layer: it imports `build_team_report`, `write_processed_csvs`, `list_teams` and the threshold constants, nothing from the pipeline internals.
+2. **Analyze** — `metrics/` holds pure, tested functions; `analysis.ipynb` is only a display layer: it imports `build_team_report`, `write_processed_csvs`, `write_html_report`, `list_teams` and the threshold constants, nothing from the pipeline internals.
 
 Data flow inside `metrics/report.py::build_team_report` (the report module is the pipeline seam):
 `normalize.load_all` (raw JSON → typed DataFrames, all timestamps UTC via `format="mixed"`, comment frames get `is_bot`) → scope via `config.team_sources` + `config.ticket_keys_by_month` (trend months from `config.months_window`) → `classify.filter_comments` (one filter: drops bots, adds `label`, keeps empty-body comments with `label=None` for review timing) → `join.attach_ticket_keys` → `join.link_prs_to_tickets` → `difficulty.compute_difficulty` → private `_pr_metrics` / `_comment_metrics` / `_ticket_metrics` per month. Returns `{team, month, current, trend, retro, examples, frames}`; `frames` are the scoped/labeled frames that `write_processed_csvs(report, out_dir)` exports through `write_csv_safe`.
@@ -43,9 +50,9 @@ Key rules that span files:
 - **Single comment filter**: `filter_comments` drops bots once; flow metrics (first review, comments/PR) use all non-bot comments (including empty-body reviews), quality metrics (`comment_metrics`, `examples`) use only rows with a `label`.
 - **No per-author tables or cross-team rankings** — reports are aggregate per team/month. Keep it that way; it is a deliberate anti-goal in the spec.
 - Backlog: status ids 3 (Resolved) and 4 (Closed) count as `done`. Epic/Sub-task types are excluded from ticket metrics (`EXCLUDED_ISSUE_TYPES`).
-- Notebook ends by calling `write_processed_csvs(report, PROCESSED_DIR)` (default `data/processed/` env `PROCESSED_DIR`), writing the report's scoped frames.
+- Notebook ends by calling `write_processed_csvs(report, PROCESSED_DIR)` (default `data/processed/` env `PROCESSED_DIR`) and `write_html_report(report, REPORTS_DIR)` (default `reports/` env `REPORTS_DIR`). `metrics/html_report.py` renders one self-contained HTML per team/month (inline CSS/JS/SVG charts, no CDN/URLs, every data cell escaped via `_esc`/`_cell`); `tests/test_html_report.py` pins self-containment, escaping and missing values.
 
-Credentials come only from `.env` (`dotenv.load_dotenv()` in `fetch.main`; see `.env.example`); notebook and tests never read `.env`. `.env`, `data/`, `.venv/`, `.superpowers/` are git-ignored.
+Credentials come only from `.env` (`dotenv.load_dotenv()` in `fetch.main`; see `.env.example`); notebook and tests never read `.env`. `.env`, `data/`, `.venv/`, `.superpowers/`, `reports/`, `demo/` are git-ignored. `make_demo_data.py` writes deterministic fake raw data/teams/ticket CSVs into any `--out` dir for end-to-end runs without credentials.
 
 ## Tests
 

@@ -52,7 +52,7 @@ Phạm vi: item có hoạt động trong khoảng thời gian + item còn mở +
 
 ### 2. Chạy báo cáo
 
-Mở `analysis.ipynb` trong Jupyter, đặt `TEAM` và `MONTH` (biến môi trường hoặc sửa cell đầu) rồi Run All. Notebook in bảng + biểu đồ: tổng quan, dòng chảy PR, phân bố nhãn comment (kèm ví dụ ẩn tác giả), xu hướng nhiều tháng, độ khó ticket, điểm cần bàn retro, và ghi `data/processed/*.csv`.
+Mở `analysis.ipynb` trong Jupyter, đặt `TEAM` và `MONTH` (biến môi trường hoặc sửa cell đầu) rồi Run All. Notebook in bảng + biểu đồ: tổng quan, dòng chảy PR, phân bố nhãn comment (kèm ví dụ ẩn tác giả), xu hướng nhiều tháng, độ khó ticket, điểm cần bàn retro; ghi `data/processed/*.csv` và sinh **HTML report tự chứa** `reports/<team>-<YYYY-MM>.html`.
 
 Chạy headless:
 
@@ -60,7 +60,18 @@ Chạy headless:
 TEAM=team-a MONTH=2026-01 .venv/Scripts/python -m jupyter nbconvert --to notebook --execute analysis.ipynb --output-dir /tmp --output report.ipynb
 ```
 
-Xuất HTML để gửi team: thêm `--to html`.
+### 3. HTML report
+
+Mỗi lần chạy notebook sinh một file `reports/<team>-<YYYY-MM>.html` (đổi thư mục bằng env `REPORTS_DIR`): CSS/JS/chart SVG nằm hết trong file, mở trực tiếp bằng trình duyệt, không cần mạng hay server — gửi Slack/mail cho team như file Excel. Bảng chi tiết ticket/PR có lọc và sort. Muốn báo cáo Excel cho manager thì tạo riêng từ `data/processed/*.csv`.
+
+### 4. Data giả để chạy thử
+
+```bash
+.venv/Scripts/python make_demo_data.py --out demo --teams 2 --months 6 --seed 42
+DATA_DIR=demo/raw TEAMS_PATH=demo/teams.yml TEAMS_DIR=demo/teams .venv/Scripts/python -m jupyter nbconvert --to notebook --execute analysis.ipynb --output-dir demo --output demo.ipynb
+```
+
+Generator deterministic theo `--seed`, sinh đủ 4 nguồn raw, `teams.yml`, CSV tháng, comment 7 nhãn, bot, review body rỗng, ký tự HTML để test escape. Output demo nằm trong `demo/` (git-ignored).
 
 ## Cách đọc số liệu
 
@@ -85,8 +96,10 @@ metrics/normalize.py  # raw JSON -> DataFrame (UTC, schema chung, ghi CSV an to�
 metrics/classify.py   # rule phân loại comment (Nhật + Anh)
 metrics/join.py       # tách mã ticket từ PR, join PR-ticket
 metrics/difficulty.py # heuristic độ khó ticket
-metrics/report.py     # pipeline: scope -> classify -> join -> difficulty -> metrics, retro, export
+metrics/report.py     # pipeline: scope -> classify -> join -> difficulty -> metrics, retro, export CSV
+metrics/html_report.py # HTML report tự chứa (SVG chart, bảng sort/filter)
+make_demo_data.py     # sinh data giả deterministic để chạy thử notebook/report
 analysis.ipynb        # lớp hiển thị báo cáo
 ```
 
-Design: `docs/superpowers/specs/2026-12-26-project-metrics-design.md` · Plan: `docs/superpowers/plans/2026-12-26-project-metrics.md`
+Design: `docs/superpowers/specs/2026-12-26-project-metrics-design.md`, `docs/superpowers/specs/2026-12-26-html-report-design.md`
