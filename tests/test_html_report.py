@@ -1,0 +1,74 @@
+from metrics.html_report import write_html_report
+from tests.test_report import _report
+
+
+def test_write_html_report_self_contained(tmp_path):
+    github = {
+        "prs": [{
+            "source": "github", "repo": "o/r", "number": 1, "title": "J-1 fix",
+            "branch": "j-1", "author": "alice", "state": "closed",
+            "created": "2026-01-02T00:00:00Z", "merged_at": "2026-01-02T12:00:00Z",
+            "closed_at": "2026-01-02T12:00:00Z", "additions": 10, "deletions": 20,
+        }],
+        "pr_comments": [{
+            "source": "github", "repo": "o/r", "pr_number": 1, "kind": "review_comment",
+            "author": "bob", "created": "2026-01-02T02:00:00Z", "body": "must fix",
+        }],
+    }
+    jira = {
+        "tickets": [{
+            "source": "jira", "key": "J-1", "project": "J", "type": "Story",
+            "title": "Fix login", "status": "Done", "status_category": "done",
+            "created": "2026-01-01T00:00:00Z", "updated": "2026-01-03T00:00:00Z",
+            "closed": "2026-01-03T00:00:00Z",
+        }],
+        "ticket_comments": [{
+            "source": "jira", "ticket_key": "J-1", "author": "a",
+            "created": "2026-01-02T00:00:00Z", "body": "バグです",
+        }],
+    }
+    rep = _report(tmp_path, months={"2026-01": ["J-1"]}, github=github, jira=jira)
+    path = write_html_report(rep, tmp_path / "reports")
+    assert path == tmp_path / "reports" / "t-2026-01.html"
+    html = path.read_text(encoding="utf-8")
+    assert html.lower().startswith("<!doctype html>")
+    assert "t" in html and "2026-01" in html
+    assert "must fix" in html and "バグです" in html
+    assert "<svg" in html
+    assert "http://" not in html and "https://" not in html
+    assert "<script src" not in html and "<link" not in html
+    for anchor in ('id="overview"', 'id="pr"', 'id="comments"',
+                   'id="tickets"', 'id="trend"', 'id="retro"', 'id="detail"'):
+        assert anchor in html
+
+
+def test_html_report_escapes_untrusted_text(tmp_path):
+    github = {
+        "prs": [{
+            "source": "github", "repo": "o/r", "number": 1,
+            "title": "<img src=x onerror=alert(1)>", "branch": "j-1",
+            "author": "alice", "created": "2026-01-02T00:00:00Z", "state": "open",
+        }],
+        "pr_comments": [{
+            "source": "github", "repo": "o/r", "pr_number": 1, "kind": "review_comment",
+            "author": "bob", "created": "2026-01-02T02:00:00Z",
+            "body": "<script>alert(1)</script> =cmd()\n" + "x" * 5000,
+        }],
+    }
+    rep = _report(tmp_path, months={"2026-01": []}, github=github)
+    html = write_html_report(rep, tmp_path / "reports").read_text(encoding="utf-8")
+    assert "<script>alert(1)</script>" not in html
+    assert "<img src=x" not in html
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html
+    assert "&lt;img src=x onerror=alert(1)&gt;" in html
+    assert "x" * 100 in html
+
+
+def test_html_report_handles_missing_values(tmp_path):
+    rep = _report(tmp_path, months={"2026-01": ["J-1"]})
+    path = write_html_report(rep, tmp_path / "nested" / "out", filename="custom.html")
+    assert path == tmp_path / "nested" / "out" / "custom.html"
+    html = path.read_text(encoding="utf-8")
+    assert "—" in html
+    assert ">None<" not in html and ">nan<" not in html
+    assert "Chưa có dữ liệu" in html
