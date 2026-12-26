@@ -1,0 +1,409 @@
+import argparse
+import datetime as dt
+import json
+import os
+import time
+from pathlib import Path
+
+import requests
+from dotenv import load_dotenv
+
+from metrics.config import load_teams, load_ticket_keys, months_between, unique_sources
+
+# ponytail: REST direct, no SDKs; pagination loops are sequential (fine for a 1-year report)
+
+
+def request_json(session, url, *, headers=None, params=None, retries=3, backoff=2.0):
+    last_resp = None
+    for attempt in range(retries):
+        resp = session.get(url, headers=headers, params=params, timeout=60)
+        last_resp = resp
+        if resp.status_code == 429 or resp.status_code >= 500:
+            if attempt < retries - 1:
+                time.sleep(backoff * (attempt + 1))
+                continue
+        if resp.status_code >= 400:
+            resp.raise_for_status()
+        return resp.json()
+    last_resp.raise_for_status()
+
+
+def _strip_prefix(ref: str) -> str:
+    ref = ref or ""
+    return ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ref
+
+
+def _jira_text(body):
+    if isinstance(body, str) or body is None:
+        return body or ""
+    if isinstance(body, dict):
+        parts = []
+        if body.get("type") == "text":
+            parts.append(body.get("text", ""))
+        for node in body.get("content") or []:
+            parts.append(_jira_text(node))
+        return "".join(parts)
+    if isinstance(body, list):
+        return "".join(_jira_text(node) for node in body)
+    return str(body)
+
+
+# ---- mappers: API object -> normalized schema record ----
+
+def map_github_pr(raw: dict, repo: str, detail: dict | None = None) -> dict:
+    detail = detail or {}
+    return {
+        "source": "github", "repo": repo, "number": raw.get("number"),
+        "title": raw.get("title"), "description": raw.get("body"),
+        "branch": (raw.get("head") or {}).get("ref"),
+        "author": (raw.get("user") or {}).get("login"),
+        "state": raw.get("state"),
+        "created": raw.get("created_at"), "merged_at": raw.get("merged_at"),
+        "closed_at": raw.get("closed_at"),
+        "reviewers": [r.get("login") for r in raw.get("requested_reviewers") or []],
+        "files_changed": detail.get("changed_files"),
+        "additions": detail.get("additions"), "deletions": detail.get("deletions"),
+        "commits_count": detail.get("commits"),
+    }
+
+
+def map_github_comment(raw: dict, repo: str, pr_number: int, kind: str) -> dict:
+    return {
+        "source": "github", "repo": repo, "pr_number": pr_number, "kind": kind,
+        "author": (raw.get("user") or {}).get("login"),
+        "created": raw.get("created_at"),
+        "file_path": raw.get("path") if kind == "review_comment" else None,
+        "body": raw.get("body") or "",
+    }
+
+
+def map_azure_pr(raw: dict, repo: str) -> dict:
+    status = raw.get("status")
+    state = {"completed": "merged", "abandoned": "closed"}.get(status, "open")
+    closed = raw.get("closedDate")
+    return {
+        "source": "azure", "repo": repo, "number": raw.get("pullRequestId"),
+        "title": raw.get("title"), "description": raw.get("description"),
+        "branch": _strip_prefix(raw.get("sourceRefName")),
+        "author": (raw.get("createdBy") or {}).get("uniqueName"),
+        "state": state,
+        "created": raw.get("creationDate"), "merged_at": closed if state == "merged" else None,
+        "closed_at": closed,
+        "reviewers": [r.get("uniqueName") for r in raw.get("reviewers") or []],
+        "files_changed": None, "additions": None, "deletions": None, "commits_count": None,
+    }
+
+
+def map_azure_comment(raw: dict, repo: str, pr_number: int) -> dict:
+    return {
+        "source": "azure", "repo": repo, "pr_number": pr_number, "kind": "review_comment",
+        "author": (raw.get("author") or {}).get("uniqueName"),
+        "created": raw.get("publishedDate"),
+        "file_path": raw.get("file_path"),
+        "body": raw.get("content") or "",
+    }
+
+
+def map_backlog_issue(raw: dict, project: str) -> dict:
+    status = raw.get("status") or {}
+    status_id = status.get("id")
+    category = "done" if status_id == 4 else "open"
+    return {
+        "source": "backlog", "key": raw.get("issueKey"), "project": project,
+        "title": raw.get("summary"), "status": status.get("name"),
+        "status_category": category, "type": (raw.get("issueType") or {}).get("name"),
+        "priority": (raw.get("priority") or {}).get("name"),
+        "points": raw.get("estimatedHours"),
+        "created": raw.get("created"), "updated": raw.get("updated"),
+        "closed": raw.get("updated") if category == "done" else None,
+        "assignee": (raw.get("assignee") or {}).get("name"),
+        "reporter": (raw.get("createdUser") or {}).get("name"),
+        "labels": [c.get("name") for c in raw.get("category") or []],
+    }
+
+
+def map_backlog_comment(raw: dict, issue_key: str) -> dict:
+    return {
+        "source": "backlog", "ticket_key": issue_key,
+        "author": (raw.get("createdUser") or {}).get("name"),
+        "created": raw.get("created"),
+        "body": raw.get("content") or "",
+    }
+
+
+def map_jira_issue(raw: dict, story_points_field: str | None) -> dict:
+    fields = raw.get("fields") or {}
+    status = fields.get("status") or {}
+    return {
+        "source": "jira", "key": raw.get("key"),
+        "project": (fields.get("project") or {}).get("key"),
+        "title": fields.get("summary"),
+        "status": status.get("name"),
+        "status_category": "done" if ((status.get("statusCategory") or {}).get("key") == "done") else "open",
+        "type": (fields.get("issuetype") or {}).get("name"),
+        "priority": (fields.get("priority") or {}).get("name"),
+        "points": fields.get(story_points_field) if story_points_field else None,
+        "created": fields.get("created"), "updated": fields.get("updated"),
+        "closed": fields.get("resolutiondate"),
+        "assignee": (fields.get("assignee") or {}).get("displayName"),
+        "reporter": (fields.get("reporter") or {}).get("displayName"),
+        "labels": fields.get("labels") or [],
+    }
+
+
+def map_jira_comment(raw: dict, issue_key: str) -> dict:
+    return {
+        "source": "jira", "ticket_key": issue_key,
+        "author": (raw.get("author") or {}).get("displayName"),
+        "created": raw.get("created"),
+        "body": _jira_text(raw.get("body")),
+    }
+
+
+# ---- connectors ----
+
+def _parse_ts(value: str | None) -> dt.datetime | None:
+    if not value:
+        return None
+    return dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def fetch_github(repos, since: dt.date, until: dt.date, token: str) -> dict:
+    session = requests.Session()
+    base = "https://api.github.com"
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+    }
+    cutoff = dt.datetime(since.year, since.month, since.day, tzinfo=dt.timezone.utc)
+    prs, comments = [], []
+    for repo in repos:
+        page = 1
+        while True:
+            raw_prs = request_json(
+                session, f"{base}/repos/{repo}/pulls", headers=headers,
+                params={"state": "all", "sort": "updated", "direction": "desc",
+                        "per_page": 100, "page": page},
+            )
+            if not raw_prs:
+                break
+            stop = False
+            for raw in raw_prs:
+                updated = _parse_ts(raw.get("updated_at"))
+                if updated and updated < cutoff:
+                    stop = True
+                    continue
+                n = raw["number"]
+                detail = request_json(session, f"{base}/repos/{repo}/pulls/{n}", headers=headers)
+                prs.append(map_github_pr(raw, repo, detail))
+                for c in request_json(session, f"{base}/repos/{repo}/pulls/{n}/comments",
+                                      headers=headers, params={"per_page": 100}) or []:
+                    comments.append(map_github_comment(c, repo, n, "review_comment"))
+                for c in request_json(session, f"{base}/repos/{repo}/pulls/{n}/reviews",
+                                      headers=headers, params={"per_page": 100}) or []:
+                    comments.append(map_github_comment(c, repo, n, "review_summary"))
+                for c in request_json(session, f"{base}/repos/{repo}/issues/{n}/comments",
+                                      headers=headers, params={"per_page": 100}) or []:
+                    comments.append(map_github_comment(c, repo, n, "issue_comment"))
+            if stop or len(raw_prs) < 100:
+                break
+            page += 1
+    return {"prs": prs, "pr_comments": comments}
+
+
+def fetch_azure(repos, since: dt.date, until: dt.date) -> dict:
+    session = requests.Session()
+    org = os.environ["AZURE_ORG"]
+    project = os.environ["AZURE_PROJECT"]
+    session.auth = ("", os.environ["AZURE_PAT"])
+    cutoff = dt.datetime(since.year, since.month, since.day, tzinfo=dt.timezone.utc)
+    prs, comments = [], []
+    for repo in repos:
+        base = f"https://dev.azure.com/{org}/{project}/_apis/git/repositories/{repo}"
+        skip = 0
+        while True:
+            payload = request_json(
+                session, f"{base}/pullrequests",
+                params={"api-version": "7.1", "searchCriteria.status": "all",
+                        "$top": 100, "$skip": skip},
+            )
+            batch = payload.get("value") or []
+            for raw in batch:
+                mapped = map_azure_pr(raw, repo)
+                closed = _parse_ts(mapped["closed_at"])
+                if mapped["state"] != "open" and closed and closed < cutoff:
+                    continue
+                prs.append(mapped)
+                pid = mapped["number"]
+                threads = request_json(
+                    session, f"{base}/pullrequests/{pid}/threads", params={"api-version": "7.1"},
+                ).get("value") or []
+                for thread in threads:
+                    file_path = (thread.get("threadContext") or {}).get("filePath")
+                    for c in thread.get("comments") or []:
+                        if not (c.get("content") or "").strip():
+                            continue
+                        comments.append(map_azure_comment(
+                            {**c, "file_path": file_path}, repo, pid,
+                        ))
+            if len(batch) < 100:
+                break
+            skip += 100
+    return {"prs": prs, "pr_comments": comments}
+
+
+def fetch_backlog(projects, keys, since: dt.date, until: dt.date) -> dict:
+    session = requests.Session()
+    space = os.environ["BACKLOG_SPACE"]
+    api_key = os.environ["BACKLOG_API_KEY"]
+    base = f"https://{space}.backlog.com/api/v2"
+    project_ids = {}
+    for key in projects:
+        info = request_json(session, f"{base}/projects/{key}", params={"apiKey": api_key})
+        project_ids[info["id"]] = info.get("projectKey", key)
+    tickets, comments = [], []
+    seen = set()
+
+    def add_issue(raw):
+        key = raw.get("issueKey")
+        if key in seen:
+            return
+        seen.add(key)
+        project = project_ids.get(raw.get("projectId")) or (key.split("-")[0] if key else "")
+        tickets.append(map_backlog_issue(raw, project))
+
+    for pid in project_ids:
+        offset = 0
+        while True:
+            batch = request_json(session, f"{base}/issues", params={
+                "apiKey": api_key, "projectId[]": pid,
+                "updatedSince": since.isoformat(), "count": 100, "offset": offset,
+            })
+            for raw in batch or []:
+                add_issue(raw)
+            if not batch or len(batch) < 100:
+                break
+            offset += 100
+
+    for key in sorted(keys):
+        if key in seen:
+            continue
+        try:
+            add_issue(request_json(session, f"{base}/issues/{key}", params={"apiKey": api_key}))
+        except requests.HTTPError:
+            continue
+
+    for ticket_key in sorted(seen):
+        offset = 0
+        while True:
+            batch = request_json(session, f"{base}/issues/{ticket_key}/comments", params={
+                "apiKey": api_key, "count": 100, "offset": offset,
+            })
+            for raw in batch or []:
+                comments.append(map_backlog_comment(raw, ticket_key))
+            if not batch or len(batch) < 100:
+                break
+            offset += 100
+
+    return {"tickets": tickets, "ticket_comments": comments}
+
+
+def fetch_jira(projects, keys, since: dt.date, until: dt.date) -> dict:
+    session = requests.Session()
+    base = os.environ["JIRA_BASE_URL"].rstrip("/")
+    session.auth = (os.environ["JIRA_EMAIL"], os.environ["JIRA_API_TOKEN"])
+    session.headers["Accept"] = "application/json"
+    sp_field = os.environ.get("JIRA_STORY_POINTS_FIELD") or None
+    tickets, comments = [], []
+    seen = set()
+
+    def add_issue(raw):
+        key = raw.get("key")
+        if key in seen:
+            return
+        seen.add(key)
+        tickets.append(map_jira_issue(raw, sp_field))
+
+    if projects:
+        jql = f'project in ({", ".join(projects)}) AND updated >= "{since.isoformat()}"'
+        start = 0
+        while True:
+            payload = request_json(session, f"{base}/rest/api/3/search", params={
+                "jql": jql, "startAt": start, "maxResults": 100, "fields": "*all",
+            })
+            batch = payload.get("issues") or []
+            for raw in batch:
+                add_issue(raw)
+            start += len(batch)
+            if not batch or start >= payload.get("total", 0):
+                break
+
+    for key in sorted(keys):
+        if key in seen:
+            continue
+        try:
+            add_issue(request_json(session, f"{base}/rest/api/3/issue/{key}"))
+        except requests.HTTPError:
+            continue
+
+    for ticket_key in sorted(seen):
+        payload = request_json(session, f"{base}/rest/api/3/issue/{ticket_key}/comment")
+        for raw in payload.get("comments") or []:
+            comments.append(map_jira_comment(raw, ticket_key))
+
+    return {"tickets": tickets, "ticket_comments": comments}
+
+
+def collect_ticket_keys(teams: dict, months: list[str], teams_dir="teams") -> set[str]:
+    keys = set()
+    for team in teams:
+        for ym in months:
+            try:
+                keys |= load_ticket_keys(team, ym, teams_dir=teams_dir)
+            except FileNotFoundError:
+                continue
+    return keys
+
+
+def main(argv=None):
+    load_dotenv()
+    today = dt.date.today()
+    parser = argparse.ArgumentParser(description="Fetch PRs and tickets into data/raw/*.json")
+    parser.add_argument("--from", dest="from_date", type=dt.date.fromisoformat,
+                        default=dt.date(today.year, 1, 1))
+    parser.add_argument("--to", dest="to_date", type=dt.date.fromisoformat, default=today)
+    parser.add_argument("--sources", default="azure,github,backlog,jira")
+    parser.add_argument("--out", default="data/raw")
+    parser.add_argument("--teams", default="teams.yml")
+    parser.add_argument("--teams-dir", default="teams")
+    args = parser.parse_args(argv)
+
+    teams = load_teams(args.teams)
+    sources_cfg = unique_sources(teams)
+    months = months_between(args.from_date, args.to_date)
+    ticket_keys = collect_ticket_keys(teams, months, teams_dir=args.teams_dir)
+    out_dir = Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    fetchers = {
+        "azure": lambda: fetch_azure(sources_cfg["azure_repos"], args.from_date, args.to_date),
+        "github": lambda: fetch_github(
+            sources_cfg["github_repos"], args.from_date, args.to_date, os.environ["GITHUB_TOKEN"],
+        ),
+        "backlog": lambda: fetch_backlog(
+            sources_cfg["backlog_projects"], ticket_keys, args.from_date, args.to_date,
+        ),
+        "jira": lambda: fetch_jira(
+            sources_cfg["jira_projects"], ticket_keys, args.from_date, args.to_date,
+        ),
+    }
+    for name in [s.strip() for s in args.sources.split(",") if s.strip()]:
+        data = fetchers[name]()
+        path = out_dir / f"{name}.json"
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        counts = ", ".join(f"{k}={len(v)}" for k, v in data.items())
+        print(f"{name}: {counts} -> {path}")
+
+
+if __name__ == "__main__":
+    main()
