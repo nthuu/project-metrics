@@ -42,3 +42,12 @@ def test_bot_detection_and_filter():
     out = label_comments(df)
     assert list(out["label"]) == ["blocker", "praise"]
     assert "dependabot[bot]" not in set(out["author"])
+
+
+def test_label_comments_empty_frame():
+    df = pd.DataFrame({
+        "author": pd.Series(dtype=object),
+        "body": pd.Series(dtype=object),
+    })
+    out = label_comments(df)
+    assert out.empty and "label" in out.columns

@@ -13,6 +13,7 @@ def test_notebook_executes_on_fixtures(tmp_path):
         "DATA_DIR": str(ROOT / "tests/fixtures/raw"),
         "TEAMS_PATH": str(ROOT / "tests/fixtures/teams.yml"),
         "TEAMS_DIR": str(ROOT / "tests/fixtures/teams"),
+        "PROCESSED_DIR": str(tmp_path / "processed"),
     }
     out = tmp_path / "out.ipynb"
     r = subprocess.run(

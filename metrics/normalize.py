@@ -55,6 +55,6 @@ def load_all(data_dir="data/raw") -> dict[str, pd.DataFrame]:
     for name, (rows, columns) in frames.items():
         df = pd.DataFrame(rows, columns=columns)
         for col in DATE_COLUMNS[name]:
-            df[col] = pd.to_datetime(df[col], utc=True, errors="coerce")
+            df[col] = pd.to_datetime(df[col], utc=True, format="mixed", errors="coerce")
         out[name] = df
     return out

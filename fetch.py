@@ -33,6 +33,40 @@ def _strip_prefix(ref: str) -> str:
     return ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ref
 
 
+def before_end(value, end_excl: dt.datetime) -> bool:
+    if not value:
+        return True
+    return dt.datetime.fromisoformat(value.replace("Z", "+00:00")) < end_excl
+
+
+def github_list(session, url, headers, params=None) -> list:
+    items = []
+    page = 1
+    while True:
+        batch = request_json(session, url, headers=headers,
+                             params={**(params or {}), "per_page": 100, "page": page})
+        if not batch:
+            break
+        items.extend(batch)
+        if len(batch) < 100:
+            break
+        page += 1
+    return items
+
+
+def jira_comments(session, url) -> list:
+    out = []
+    start = 0
+    while True:
+        payload = request_json(session, url, params={"startAt": start, "maxResults": 100})
+        batch = payload.get("comments") or []
+        out.extend(batch)
+        start += len(batch)
+        if not batch or start >= payload.get("total", 0):
+            break
+    return out
+
+
 def _jira_text(body):
     if isinstance(body, str) or body is None:
         return body or ""
@@ -71,7 +105,7 @@ def map_github_comment(raw: dict, repo: str, pr_number: int, kind: str) -> dict:
     return {
         "source": "github", "repo": repo, "pr_number": pr_number, "kind": kind,
         "author": (raw.get("user") or {}).get("login"),
-        "created": raw.get("created_at"),
+        "created": raw.get("created_at") or raw.get("submitted_at"),
         "file_path": raw.get("path") if kind == "review_comment" else None,
         "body": raw.get("body") or "",
     }
@@ -104,10 +138,14 @@ def map_azure_comment(raw: dict, repo: str, pr_number: int) -> dict:
     }
 
 
+# Backlog: 3 = Resolved, 4 = Closed (default workflow)
+BACKLOG_DONE_STATUS_IDS = {3, 4}
+
+
 def map_backlog_issue(raw: dict, project: str) -> dict:
     status = raw.get("status") or {}
     status_id = status.get("id")
-    category = "done" if status_id == 4 else "open"
+    category = "done" if status_id in BACKLOG_DONE_STATUS_IDS else "open"
     return {
         "source": "backlog", "key": raw.get("issueKey"), "project": project,
         "title": raw.get("summary"), "status": status.get("name"),
@@ -176,8 +214,29 @@ def fetch_github(repos, since: dt.date, until: dt.date, token: str) -> dict:
         "Accept": "application/vnd.github+json",
     }
     cutoff = dt.datetime(since.year, since.month, since.day, tzinfo=dt.timezone.utc)
+    end_excl = dt.datetime(until.year, until.month, until.day, tzinfo=dt.timezone.utc) + dt.timedelta(days=1)
     prs, comments = [], []
     for repo in repos:
+        seen = set()
+
+        def add_pr(raw):
+            n = raw.get("number")
+            if n in seen or not before_end(raw.get("created_at"), end_excl):
+                return
+            seen.add(n)
+            detail = request_json(session, f"{base}/repos/{repo}/pulls/{n}", headers=headers)
+            prs.append(map_github_pr(raw, repo, detail))
+            for kind, sub, extra in (
+                ("review_comment", "pulls", "comments"),
+                ("review_summary", "pulls", "reviews"),
+                ("issue_comment", "issues", "comments"),
+            ):
+                url = f"{base}/repos/{repo}/{sub}/{n}/{extra}"
+                for c in github_list(session, url, headers):
+                    created = c.get("created_at") or c.get("submitted_at")
+                    if before_end(created, end_excl):
+                        comments.append(map_github_comment(c, repo, n, kind))
+
         page = 1
         while True:
             raw_prs = request_json(
@@ -190,24 +249,20 @@ def fetch_github(repos, since: dt.date, until: dt.date, token: str) -> dict:
             stop = False
             for raw in raw_prs:
                 updated = _parse_ts(raw.get("updated_at"))
-                if updated and updated < cutoff:
+                if updated and updated < cutoff and raw.get("state") != "open":
                     stop = True
                     continue
-                n = raw["number"]
-                detail = request_json(session, f"{base}/repos/{repo}/pulls/{n}", headers=headers)
-                prs.append(map_github_pr(raw, repo, detail))
-                for c in request_json(session, f"{base}/repos/{repo}/pulls/{n}/comments",
-                                      headers=headers, params={"per_page": 100}) or []:
-                    comments.append(map_github_comment(c, repo, n, "review_comment"))
-                for c in request_json(session, f"{base}/repos/{repo}/pulls/{n}/reviews",
-                                      headers=headers, params={"per_page": 100}) or []:
-                    comments.append(map_github_comment(c, repo, n, "review_summary"))
-                for c in request_json(session, f"{base}/repos/{repo}/issues/{n}/comments",
-                                      headers=headers, params={"per_page": 100}) or []:
-                    comments.append(map_github_comment(c, repo, n, "issue_comment"))
+                add_pr(raw)
             if stop or len(raw_prs) < 100:
                 break
             page += 1
+
+        # PRs still open that were not updated within the window
+        for raw in github_list(
+            session, f"{base}/repos/{repo}/pulls", headers,
+            {"state": "open", "sort": "updated", "direction": "desc"},
+        ):
+            add_pr(raw)
     return {"prs": prs, "pr_comments": comments}
 
 
@@ -217,6 +272,7 @@ def fetch_azure(repos, since: dt.date, until: dt.date) -> dict:
     project = os.environ["AZURE_PROJECT"]
     session.auth = ("", os.environ["AZURE_PAT"])
     cutoff = dt.datetime(since.year, since.month, since.day, tzinfo=dt.timezone.utc)
+    end_excl = dt.datetime(until.year, until.month, until.day, tzinfo=dt.timezone.utc) + dt.timedelta(days=1)
     prs, comments = [], []
     for repo in repos:
         base = f"https://dev.azure.com/{org}/{project}/_apis/git/repositories/{repo}"
@@ -233,6 +289,8 @@ def fetch_azure(repos, since: dt.date, until: dt.date) -> dict:
                 closed = _parse_ts(mapped["closed_at"])
                 if mapped["state"] != "open" and closed and closed < cutoff:
                     continue
+                if not before_end(mapped["created"], end_excl):
+                    continue
                 prs.append(mapped)
                 pid = mapped["number"]
                 threads = request_json(
@@ -242,6 +300,8 @@ def fetch_azure(repos, since: dt.date, until: dt.date) -> dict:
                     file_path = (thread.get("threadContext") or {}).get("filePath")
                     for c in thread.get("comments") or []:
                         if not (c.get("content") or "").strip():
+                            continue
+                        if not before_end(c.get("publishedDate"), end_excl):
                             continue
                         comments.append(map_azure_comment(
                             {**c, "file_path": file_path}, repo, pid,
@@ -263,27 +323,32 @@ def fetch_backlog(projects, keys, since: dt.date, until: dt.date) -> dict:
         project_ids[info["id"]] = info.get("projectKey", key)
     tickets, comments = [], []
     seen = set()
+    end_excl = dt.datetime(until.year, until.month, until.day, tzinfo=dt.timezone.utc) + dt.timedelta(days=1)
 
     def add_issue(raw):
         key = raw.get("issueKey")
-        if key in seen:
+        if key in seen or not before_end(raw.get("created"), end_excl):
             return
         seen.add(key)
         project = project_ids.get(raw.get("projectId")) or (key.split("-")[0] if key else "")
         tickets.append(map_backlog_issue(raw, project))
 
-    for pid in project_ids:
+    def scan_issues(params):
         offset = 0
         while True:
             batch = request_json(session, f"{base}/issues", params={
-                "apiKey": api_key, "projectId[]": pid,
-                "updatedSince": since.isoformat(), "count": 100, "offset": offset,
+                "apiKey": api_key, "count": 100, "offset": offset, **params,
             })
             for raw in batch or []:
                 add_issue(raw)
             if not batch or len(batch) < 100:
                 break
             offset += 100
+
+    for pid in project_ids:
+        scan_issues({"projectId[]": pid, "updatedSince": since.isoformat()})
+        # still-open issues that were not updated within the window
+        scan_issues({"projectId[]": pid, "statusId[]": [1, 2]})
 
     for key in sorted(keys):
         if key in seen:
@@ -300,7 +365,8 @@ def fetch_backlog(projects, keys, since: dt.date, until: dt.date) -> dict:
                 "apiKey": api_key, "count": 100, "offset": offset,
             })
             for raw in batch or []:
-                comments.append(map_backlog_comment(raw, ticket_key))
+                if before_end(raw.get("created"), end_excl):
+                    comments.append(map_backlog_comment(raw, ticket_key))
             if not batch or len(batch) < 100:
                 break
             offset += 100
@@ -316,16 +382,16 @@ def fetch_jira(projects, keys, since: dt.date, until: dt.date) -> dict:
     sp_field = os.environ.get("JIRA_STORY_POINTS_FIELD") or None
     tickets, comments = [], []
     seen = set()
+    end_excl = dt.datetime(until.year, until.month, until.day, tzinfo=dt.timezone.utc) + dt.timedelta(days=1)
 
     def add_issue(raw):
         key = raw.get("key")
-        if key in seen:
+        if key in seen or not before_end((raw.get("fields") or {}).get("created"), end_excl):
             return
         seen.add(key)
         tickets.append(map_jira_issue(raw, sp_field))
 
-    if projects:
-        jql = f'project in ({", ".join(projects)}) AND updated >= "{since.isoformat()}"'
+    def run_search(jql):
         start = 0
         while True:
             payload = request_json(session, f"{base}/rest/api/3/search", params={
@@ -338,6 +404,12 @@ def fetch_jira(projects, keys, since: dt.date, until: dt.date) -> dict:
             if not batch or start >= payload.get("total", 0):
                 break
 
+    if projects:
+        project_list = ", ".join(projects)
+        run_search(f'project in ({project_list}) AND updated >= "{since.isoformat()}"')
+        # still-open issues that were not updated within the window
+        run_search(f"project in ({project_list}) AND statusCategory != Done")
+
     for key in sorted(keys):
         if key in seen:
             continue
@@ -347,9 +419,9 @@ def fetch_jira(projects, keys, since: dt.date, until: dt.date) -> dict:
             continue
 
     for ticket_key in sorted(seen):
-        payload = request_json(session, f"{base}/rest/api/3/issue/{ticket_key}/comment")
-        for raw in payload.get("comments") or []:
-            comments.append(map_jira_comment(raw, ticket_key))
+        for raw in jira_comments(session, f"{base}/rest/api/3/issue/{ticket_key}/comment"):
+            if before_end(raw.get("created"), end_excl):
+                comments.append(map_jira_comment(raw, ticket_key))
 
     return {"tickets": tickets, "ticket_comments": comments}
 

@@ -85,3 +85,74 @@ def test_retro_points_rules():
     assert "blocker/major" in text
     assert "merge PR" in text
     assert "chưa phân loại" in text
+
+
+def test_pr_metrics_azure_unknown_size_not_zero():
+    prs = pd.DataFrame([{
+        "source": "azure", "repo": "r", "number": 1,
+        "created": ts("2026-01-02"), "merged_at": pd.NaT,
+        "additions": None, "deletions": None, "ticket_keys": [],
+    }])
+    comments = pd.DataFrame(columns=["repo", "pr_number", "created"])
+    m = pr_metrics(prs, comments, ts("2026-01-01"), ts("2026-02-01"), 1)
+    assert m["median_pr_size"] is None
+
+
+def test_exclude_ticket_types_default():
+    from metrics.report import exclude_ticket_types
+
+    t = pd.DataFrame([
+        {"key": "J-1", "type": "Story"},
+        {"key": "J-2", "type": "Epic"},
+        {"key": "J-3", "type": "Sub-task"},
+    ])
+    assert list(exclude_ticket_types(t)["key"]) == ["J-1"]
+
+
+def test_build_team_report_scopes_to_monthly_list(tmp_path):
+    import json
+
+    from metrics.report import build_team_report
+
+    teams = tmp_path / "teams.yml"
+    teams.write_text(
+        "teams:\n"
+        "  t:\n"
+        "    members: [{name: a}]\n"
+        "    azure: {repos: []}\n"
+        "    github: {repos: []}\n"
+        "    backlog: {projects: []}\n"
+        "    jira: {projects: [J]}\n",
+        encoding="utf-8",
+    )
+    tdir = tmp_path / "teams" / "t"
+    tdir.mkdir(parents=True)
+    (tdir / "tickets-2026-01.csv").write_text("key\nJ-1\n", encoding="utf-8")
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "jira.json").write_text(json.dumps({
+        "tickets": [
+            {"source": "jira", "key": "J-1", "project": "J", "type": "Story",
+             "status_category": "done", "created": "2026-01-01T00:00:00Z",
+             "updated": "2026-01-02T00:00:00Z", "closed": "2026-01-02T00:00:00Z"},
+            {"source": "jira", "key": "J-9", "project": "J", "type": "Story",
+             "status_category": "open", "created": "2025-11-01T00:00:00Z",
+             "updated": "2026-01-02T00:00:00Z", "closed": None},
+        ],
+        "ticket_comments": [
+            {"source": "jira", "ticket_key": "J-1", "author": "a",
+             "created": "2026-01-01T12:00:00Z", "body": "must fix"},
+            {"source": "jira", "ticket_key": "J-9", "author": "a",
+             "created": "2026-01-01T12:00:00Z", "body": "bug"},
+        ],
+    }), encoding="utf-8")
+    rep = build_team_report("t", "2026-01", data_dir=raw, teams_path=teams,
+                            teams_dir=tmp_path / "teams")
+    tic = rep["current"]["tickets"]
+    assert tic["in_list"] == 1 and tic["closed_in_month"] == 1
+    assert sum(tic["difficulty_counts"].values()) == 1
+    assert tic["closed_per_member"] == 1.0
+    assert tic["open_too_long"] == 0
+    assert rep["current"]["comments"]["counts"]["blocker"] == 1
+    assert "blocker" in rep["examples"]
+    assert "difficulty_breakdown" in tic

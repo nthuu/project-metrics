@@ -62,6 +62,10 @@ def classify_comment(body: str) -> str | None:
 
 
 def label_comments(df: pd.DataFrame) -> pd.DataFrame:
+    if df.empty:
+        out = df.copy()
+        out["label"] = pd.Series(dtype="object")
+        return out
     out = df[~df["author"].fillna("").map(is_bot)].copy()
     out["label"] = out["body"].fillna("").map(classify_comment)
     return out[out["label"].notna()].reset_index(drop=True)

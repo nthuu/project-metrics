@@ -6,6 +6,15 @@ from metrics.difficulty import compute_difficulty
 from metrics.join import attach_ticket_keys, link_prs_to_tickets
 from metrics.normalize import load_all
 
+# Default excluded issue types (editable)
+EXCLUDED_ISSUE_TYPES = {"Epic", "Sub-task", "Sub-issue", "Subtask"}
+
+
+def exclude_ticket_types(tickets: pd.DataFrame) -> pd.DataFrame:
+    if tickets.empty or "type" not in tickets:
+        return tickets
+    return tickets[~tickets["type"].isin(EXCLUDED_ISSUE_TYPES)].copy()
+
 
 def month_bounds(year_month: str) -> tuple[pd.Timestamp, pd.Timestamp]:
     start = pd.Timestamp(f"{year_month}-01", tz="UTC")
@@ -30,11 +39,14 @@ def pr_metrics(prs, pr_comments, start, end, member_count) -> dict:
             "median_pr_size": None, "prs_with_ticket_ratio": None,
             "merged_per_member": 0.0 if member_count else None,
         }
-    opened = prs[prs["created"].notna() & (prs["created"] >= start) & (prs["created"] < end)]
-    merged = prs[prs["merged_at"].notna() & (prs["merged_at"] >= start) & (prs["merged_at"] < end)]
+    df = prs.copy()
+    df["created"] = pd.to_datetime(prs["created"], utc=True)
+    df["merged_at"] = pd.to_datetime(prs["merged_at"], utc=True)
+    opened = df[df["created"].notna() & (df["created"] >= start) & (df["created"] < end)]
+    merged = df[df["merged_at"].notna() & (df["merged_at"] >= start) & (df["merged_at"] < end)]
 
     merge_hours = ((merged["merged_at"] - merged["created"]).dt.total_seconds() / 3600)
-    size = opened["additions"].fillna(0) + opened["deletions"].fillna(0)
+    size = opened[["additions", "deletions"]].sum(axis=1, min_count=1)
     has_ticket = opened["ticket_keys"].map(lambda v: bool(v)) if "ticket_keys" in opened else pd.Series([False] * len(opened))
 
     first_review_hours = []
@@ -84,7 +96,8 @@ def comment_metrics(pr_comments_labeled, ticket_comments_labeled, start, end) ->
 
 
 def ticket_metrics(
-    tickets, ticket_comments_labeled, links, prs, monthly_keys, start, end, open_long_days=30
+    tickets, ticket_comments_labeled, links, prs, monthly_keys, start, end,
+    open_long_days=30, member_count: int = 0,
 ) -> dict:
     in_list = len(monthly_keys)
     if tickets.empty:
@@ -93,6 +106,9 @@ def ticket_metrics(
             "median_lead_days": None, "open_too_long": 0,
             "difficulty_counts": {"low": 0, "medium": 0, "high": 0},
             "tickets_with_blocker_ratio": None, "median_prs_per_ticket": None,
+            "closed_per_member": 0.0 if member_count else None,
+            "difficulty_breakdown": {}, "median_ticket_to_merge_days": None,
+            "type_counts": {}, "status_counts": {},
         }
     t = tickets
 
@@ -129,6 +145,40 @@ def ticket_metrics(
         else:
             counts_per_ticket.append(int((links["ticket_key"] == key).sum()))
 
+    comp_cols = ["diff_points", "diff_comments", "diff_lines", "diff_files", "diff_days"]
+    if not month_tickets.empty and all(c in month_tickets.columns for c in comp_cols):
+        difficulty_breakdown = {
+            c: round(float(month_tickets[c].astype(float).mean()), 2) for c in comp_cols
+        }
+    else:
+        difficulty_breakdown = {}
+
+    merge_days = []
+    if (not month_tickets.empty and links is not None and not links.empty
+            and prs is not None and not prs.empty and "merged_at" in prs):
+        merged = links.merge(
+            prs[["source", "repo", "number", "merged_at"]],
+            left_on=["pr_source", "repo", "number"],
+            right_on=["source", "repo", "number"],
+            how="inner",
+        )
+        merged = merged[merged["ticket_key"].isin(monthly_keys) & merged["merged_at"].notna()]
+        first_merge = merged.groupby("ticket_key")["merged_at"].min()
+        created_map = month_tickets.set_index("key")["created"]
+        for key, merged_at in first_merge.items():
+            created = created_map.get(key)
+            if pd.notna(created):
+                merge_days.append((merged_at - created).total_seconds() / 86400)
+
+    type_counts = (
+        {str(k): int(v) for k, v in month_tickets["type"].astype("object").fillna("unknown").value_counts().items()}
+        if "type" in month_tickets else {}
+    )
+    status_counts = (
+        {str(k): int(v) for k, v in month_tickets["status"].astype("object").fillna("unknown").value_counts().items()}
+        if "status" in month_tickets else {}
+    )
+
     return {
         "in_list": in_list,
         "closed_in_month": closed_in_month,
@@ -138,6 +188,11 @@ def ticket_metrics(
         "difficulty_counts": difficulty_counts,
         "tickets_with_blocker_ratio": _ratio(flagged, len(month_tickets)) if len(month_tickets) else None,
         "median_prs_per_ticket": _median(counts_per_ticket) if counts_per_ticket else None,
+        "closed_per_member": round(closed_in_month / member_count, 4) if member_count else None,
+        "difficulty_breakdown": difficulty_breakdown,
+        "median_ticket_to_merge_days": _median(merge_days),
+        "type_counts": type_counts,
+        "status_counts": status_counts,
     }
 
 
@@ -218,12 +273,7 @@ def build_team_report(
     all_month_keys = set().union(*month_keys.values()) if month_keys else set()
 
     tickets_all = data["tickets"]
-    ticket_mask = (
-        ((tickets_all["source"] == "backlog") & tickets_all["project"].isin(backlog_projects))
-        | ((tickets_all["source"] == "jira") & tickets_all["project"].isin(jira_projects))
-        | tickets_all["key"].isin(all_month_keys)
-    )
-    tickets = tickets_all[ticket_mask].copy()
+    tickets = exclude_ticket_types(tickets_all[tickets_all["key"].isin(all_month_keys)].copy())
     team_keys = set(tickets["key"])
     ticket_comments = data["ticket_comments"]
     ticket_comments = ticket_comments[ticket_comments["ticket_key"].isin(team_keys)].copy()
@@ -240,10 +290,11 @@ def build_team_report(
     def metrics_for(ym: str) -> dict:
         s, e = month_bounds(ym)
         return {
-            "pr": pr_metrics(prs, labeled_pc, s, e, size),
+            "pr": pr_metrics(prs, pr_comments, s, e, size),
             "comments": comment_metrics(labeled_pc, labeled_tc, s, e),
             "tickets": ticket_metrics(
                 tickets, labeled_tc, links, prs, month_keys.get(ym, set()), s, e,
+                member_count=size,
             ),
         }
 
@@ -251,10 +302,29 @@ def build_team_report(
     current = metrics_for(year_month)
     prev_ym = _previous_month(year_month)
     prev = metrics_for(prev_ym) if prev_ym in months else None
+    s, e = month_bounds(year_month)
     return {
         "team": team,
         "month": year_month,
         "current": current,
         "trend": trend,
         "retro": retro_points(current, prev),
+        "examples": _examples(labeled_pc, labeled_tc, s, e),
     }
+
+
+def _examples(labeled_pc, labeled_tc, start, end, limit=2, max_len=160) -> dict:
+    frames = []
+    for df in (labeled_pc, labeled_tc):
+        if df is not None and not df.empty:
+            frames.append(df[["created", "label", "body"]])
+    if not frames:
+        return {}
+    allc = pd.concat(frames, ignore_index=True)
+    allc = allc[allc["created"].notna() & (allc["created"] >= start) & (allc["created"] < end)]
+    out = {}
+    for label in LABELS:
+        rows = allc[allc["label"] == label]["body"].head(limit)
+        if len(rows):
+            out[label] = [str(b).strip()[:max_len] for b in rows]
+    return out
