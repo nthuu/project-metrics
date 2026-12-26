@@ -1,0 +1,92 @@
+# project-metrics
+
+Báo cáo định kỳ (tháng) cho team tự cải thiện: thu thập PR + comment từ Azure DevOps, GitHub; ticket + comment từ Backlog (Nulab), Jira; phân loại comment theo mức độ nghiêm trọng, ước lượng độ khó ticket, join PR với ticket, rồi xuất báo cáo team-level bằng Jupyter.
+
+- Không dùng LLM hay API ngoài — phân loại bằng rule/keyword local (tiếng Nhật + tiếng Anh), độ khó bằng heuristic.
+- Số liệu gộp theo team/tháng, **không** có bảng theo từng cá nhân, **không** xếp hạng giữa các team.
+
+## Cài đặt
+
+Yêu cầu Python 3.12.
+
+```bash
+python -m venv .venv
+.venv/Scripts/python -m pip install -r requirements.txt
+```
+
+## Cấu hình
+
+1. Copy `.env.example` thành `.env` và điền token:
+
+| Biến | Ý nghĩa |
+|---|---|
+| `AZURE_ORG`, `AZURE_PROJECT`, `AZURE_PAT` | Tổ chức/project Azure DevOps và Personal Access Token (đọc repo) |
+| `GITHUB_TOKEN` | Token đọc repo trên github.com |
+| `BACKLOG_SPACE`, `BACKLOG_API_KEY` | Space và API key của Backlog |
+| `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN` | Jira Cloud (vd `https://your-domain.atlassian.net`) |
+| `JIRA_STORY_POINTS_FIELD` | Custom field ID story point (vd `customfield_10016`), có thể để trống |
+
+2. Sửa `teams.yml`: khai báo từng team gồm `members` (số thành viên dùng tính chỉ số đầu người), repo Azure/GitHub, project Backlog/Jira.
+
+3. Danh sách ticket team làm trong tháng: `teams/<team>/tickets-YYYY-MM.csv`, cột `key`:
+
+```csv
+key
+PROJ-123
+PROJ-124
+```
+
+Danh sách này là phạm vi ticket của team trong tháng và là mẫu số tỷ lệ hoàn thành.
+
+## Chạy
+
+### 1. Fetch dữ liệu
+
+```bash
+.venv/Scripts/python fetch.py --from 2026-01-01 --to 2026-12-31
+```
+
+Mặc định `--from` = 1/1 năm hiện tại, `--to` = hôm nay; `--sources` mặc định `azure,github,backlog,jira` (chọn ít nguồn hơn nếu cần). Dữ liệu ghi vào `data/raw/<source>.json` (git-ignored).
+
+Phạm vi: item có hoạt động trong khoảng thời gian + item còn mở + mọi ticket key trong CSV tháng, kèm toàn bộ comment (pagination, retry).
+
+### 2. Chạy báo cáo
+
+Mở `analysis.ipynb` trong Jupyter, đặt `TEAM` và `MONTH` (biến môi trường hoặc sửa cell đầu) rồi Run All. Notebook in bảng + biểu đồ: tổng quan, dòng chảy PR, phân bố nhãn comment (kèm ví dụ ẩn tác giả), xu hướng nhiều tháng, độ khó ticket, điểm cần bàn retro, và ghi `data/processed/*.csv`.
+
+Chạy headless:
+
+```bash
+TEAM=team-a MONTH=2026-01 .venv/Scripts/python -m jupyter nbconvert --to notebook --execute analysis.ipynb --output-dir /tmp --output report.ipynb
+```
+
+Xuất HTML để gửi team: thêm `--to html`.
+
+## Cách đọc số liệu
+
+- **Nhãn comment** (`blocker`, `major`, `minor`, `nit`, `question`, `praise`, `unclassified`): khớp keyword theo thứ tự ưu tiên, từ khóa tiếng Anh khớp theo word boundary, tiếng Nhật khớp substring; không khớp vào `unclassified`. Sửa bảng keyword ở `metrics/classify.py`. Tỷ lệ `unclassified` cao = rule chưa đủ tốt, nên bổ sung từ khóa.
+- **Độ khó ticket**: điểm = story point + 0.5×số comment + dòng thay đổi/100 + file/10 + ngày mở/7; mức `low` < 3, `medium` < 8, còn lại `high` (`DIFFICULTY_LOW`/`DIFFICULTY_HIGH` trong `metrics/difficulty.py`). Báo cáo luôn hiển thị điểm trung bình từng thành phần. Mọi metric ticket chỉ tính trên đúng danh sách ticket của tháng đó.
+- **Lọc comment**: bot bị loại một lần ở `classify.filter_comments`; metric luồng review (first review, comments/PR) tính cả review body rỗng, metric chất lượng chỉ tính comment có nhãn.
+- **Loại trừ mặc định**: Epic/Sub-task/Sub-issue không tính vào ticket (`EXCLUDED_ISSUE_TYPES` trong `metrics/report.py`); Backlog status `Resolved` (id 3) và `Closed` (id 4) đều tính là done.
+- **Giới hạn**: heuristic/rule nên có thể sai (câu lịch sự tiếng Nhật, từ khóa bị chia số nhiều...); Azure DevOps không có additions/deletions nên PR Azure không tham gia median kích thước PR.
+
+## Test
+
+```bash
+.venv/Scripts/python -m pytest -q
+```
+
+## Cấu trúc
+
+```
+fetch.py              # CLI fetch 4 nguồn -> data/raw/*.json
+metrics/config.py     # đọc teams.yml, CSV ticket tháng, env
+metrics/normalize.py  # raw JSON -> DataFrame (UTC, schema chung, ghi CSV an toàn)
+metrics/classify.py   # rule phân loại comment (Nhật + Anh)
+metrics/join.py       # tách mã ticket từ PR, join PR-ticket
+metrics/difficulty.py # heuristic độ khó ticket
+metrics/report.py     # pipeline: scope -> classify -> join -> difficulty -> metrics, retro, export
+analysis.ipynb        # lớp hiển thị báo cáo
+```
+
+Design: `docs/superpowers/specs/2026-12-26-project-metrics-design.md` · Plan: `docs/superpowers/plans/2026-12-26-project-metrics.md`

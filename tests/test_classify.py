@@ -51,3 +51,27 @@ def test_label_comments_empty_frame():
     })
     out = label_comments(df)
     assert out.empty and "label" in out.columns
+
+
+def test_filter_comments_keeps_empty_non_bot_rows_without_label():
+    from metrics.classify import filter_comments
+
+    df = pd.DataFrame({
+        "author": ["alice", "bob", "dependabot[bot]"],
+        "body": ["must fix", "", "bug"],
+    })
+    out = filter_comments(df)
+    assert list(out["author"]) == ["alice", "bob"]
+    assert out["label"].iloc[0] == "blocker" and pd.isna(out["label"].iloc[1])
+
+
+def test_filter_comments_uses_is_bot_column_when_present():
+    from metrics.classify import filter_comments
+
+    df = pd.DataFrame({
+        "author": ["service-account", "alice"],
+        "body": ["bug", "LGTM"],
+        "is_bot": [True, False],
+    })
+    out = filter_comments(df)
+    assert list(out["author"]) == ["alice"]

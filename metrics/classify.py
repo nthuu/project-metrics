@@ -61,11 +61,21 @@ def classify_comment(body: str) -> str | None:
     return "unclassified"
 
 
-def label_comments(df: pd.DataFrame) -> pd.DataFrame:
+def filter_comments(df: pd.DataFrame) -> pd.DataFrame:
+    """Drop bot comments and label the rest; empty/emoji bodies keep the row with label None."""
     if df.empty:
         out = df.copy()
         out["label"] = pd.Series(dtype="object")
         return out
-    out = df[~df["author"].fillna("").map(is_bot)].copy()
+    if "is_bot" in df.columns:
+        keep = ~df["is_bot"].fillna(False).astype(bool)
+    else:
+        keep = ~df["author"].fillna("").map(is_bot)
+    out = df[keep].copy()
     out["label"] = out["body"].fillna("").map(classify_comment)
+    return out.reset_index(drop=True)
+
+
+def label_comments(df: pd.DataFrame) -> pd.DataFrame:
+    out = filter_comments(df)
     return out[out["label"].notna()].reset_index(drop=True)

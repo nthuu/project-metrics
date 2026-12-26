@@ -3,17 +3,19 @@ from pathlib import Path
 
 import pandas as pd
 
+from metrics.classify import is_bot
+
 PR_COLUMNS = [
     "source", "repo", "number", "title", "description", "branch", "author", "state",
     "created", "merged_at", "closed_at", "reviewers", "files_changed", "additions",
     "deletions", "commits_count",
 ]
-PR_COMMENT_COLUMNS = ["source", "repo", "pr_number", "kind", "author", "created", "file_path", "body"]
+PR_COMMENT_COLUMNS = ["source", "repo", "pr_number", "kind", "author", "created", "file_path", "body", "is_bot"]
 TICKET_COLUMNS = [
     "source", "key", "project", "title", "status", "status_category", "type", "priority",
     "points", "created", "updated", "closed", "assignee", "reporter", "labels",
 ]
-TICKET_COMMENT_COLUMNS = ["source", "ticket_key", "author", "created", "body"]
+TICKET_COMMENT_COLUMNS = ["source", "ticket_key", "author", "created", "body", "is_bot"]
 
 PR_SOURCES = ("azure", "github")
 TICKET_SOURCES = ("backlog", "jira")
@@ -33,7 +35,7 @@ def write_csv_safe(df: pd.DataFrame, path) -> None:
     """Write CSV with spreadsheet-formula prefixes neutralized (CWE-1236)."""
     out = df.copy()
     for col in out.columns:
-        if out[col].dtype == object:
+        if pd.api.types.is_string_dtype(out[col]) or out[col].dtype == object:
             out[col] = out[col].map(
                 lambda v: "'" + v if isinstance(v, str) and v[:1] in CSV_FORMULA_PREFIXES else v
             )
@@ -70,5 +72,7 @@ def load_all(data_dir="data/raw") -> dict[str, pd.DataFrame]:
         df = pd.DataFrame(rows, columns=columns)
         for col in DATE_COLUMNS[name]:
             df[col] = pd.to_datetime(df[col], utc=True, format="mixed", errors="coerce")
+        if name in ("pr_comments", "ticket_comments"):
+            df["is_bot"] = df["author"].fillna("").map(is_bot)
         out[name] = df
     return out

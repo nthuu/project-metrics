@@ -137,3 +137,208 @@ def test_before_end():
     assert fetch.before_end("2026-01-31T23:59:59Z", end)
     assert not fetch.before_end("2026-02-01T00:00:00Z", end)
     assert fetch.before_end(None, end)
+
+
+class _HttpResp:
+    def __init__(self, status=200, data=None):
+        self.status_code = status
+        self._data = data
+
+    def json(self):
+        return self._data
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(f"HTTP {self.status_code}")
+
+
+class _Http:
+    def __init__(self, handler):
+        self.handler = handler
+        self.calls = []
+
+    def get(self, url, headers=None, params=None, timeout=None):
+        self.calls.append((url, headers or {}, params or {}))
+        return self.handler(url, headers or {}, params or {})
+
+
+def test_request_json_retries_on_5xx_then_succeeds():
+    responses = [_HttpResp(500), _HttpResp(200, {"ok": 1})]
+    sleeps = []
+    http = _Http(lambda url, headers, params: responses.pop(0))
+    out = fetch.request_json(http, "https://x", retries=2, backoff=1.0, sleep=sleeps.append)
+    assert out == {"ok": 1} and sleeps == [1.0]
+
+
+def test_request_json_raises_on_4xx_without_retry():
+    import pytest
+
+    calls = []
+
+    def handler(url, headers, params):
+        calls.append(1)
+        return _HttpResp(404)
+
+    http = _Http(handler)
+    with pytest.raises(RuntimeError, match="404"):
+        fetch.request_json(http, "https://x", retries=3, backoff=0, sleep=lambda s: None)
+    assert len(calls) == 1
+
+
+def test_fetch_github_connector_end_to_end():
+    import datetime as dt
+
+    pr1 = {
+        "number": 1, "title": "J-1 fix", "body": "d", "head": {"ref": "j-1"},
+        "user": {"login": "alice"}, "state": "closed",
+        "created_at": "2026-01-02T00:00:00Z", "updated_at": "2026-01-10T00:00:00Z",
+        "merged_at": "2026-01-03T00:00:00Z", "closed_at": "2026-01-03T00:00:00Z",
+        "requested_reviewers": [],
+    }
+    pr_old = {
+        **pr1, "number": 2, "created_at": "2025-11-01T00:00:00Z",
+        "updated_at": "2025-11-02T00:00:00Z", "merged_at": "2025-11-03T00:00:00Z",
+        "closed_at": "2025-11-03T00:00:00Z",
+    }
+    pr_open = {
+        **pr1, "number": 3, "state": "open", "created_at": "2025-10-01T00:00:00Z",
+        "updated_at": "2025-10-02T00:00:00Z", "merged_at": None, "closed_at": None,
+    }
+
+    def handler(url, headers, params):
+        if url.endswith("/pulls") and params.get("state") == "all":
+            return _HttpResp(200, [pr1, pr_old] if params["page"] == 1 else [])
+        if url.endswith("/pulls") and params.get("state") == "open":
+            return _HttpResp(200, [pr_open])
+        if url.endswith("/pulls/1"):
+            return _HttpResp(200, {"changed_files": 2, "additions": 3, "deletions": 4, "commits": 1})
+        if url.endswith("/pulls/3"):
+            return _HttpResp(200, {"changed_files": 0, "additions": 0, "deletions": 0, "commits": 0})
+        if url.endswith("/pulls/1/comments"):
+            return _HttpResp(200, [{
+                "user": {"login": "bob"}, "created_at": "2026-01-02T01:00:00Z",
+                "body": "must fix", "path": "a.py",
+            }])
+        if url.endswith("/pulls/1/reviews"):
+            return _HttpResp(200, [{
+                "user": {"login": "bob"}, "submitted_at": "2026-01-02T00:30:00Z", "body": "",
+            }])
+        return _HttpResp(200, [])
+
+    http = _Http(handler)
+    out = fetch.fetch_github(["o/r"], dt.date(2026, 1, 1), dt.date(2026, 1, 31), "tok", http=http)
+    assert sorted(p["number"] for p in out["prs"]) == [1, 3]
+    assert sorted(c["kind"] for c in out["pr_comments"]) == ["review_comment", "review_summary"]
+    review = [c for c in out["pr_comments"] if c["kind"] == "review_summary"][0]
+    assert review["created"] == "2026-01-02T00:30:00Z"
+    assert http.calls[0][1]["Authorization"] == "Bearer tok"
+
+
+def test_fetch_azure_connector_end_to_end():
+    import datetime as dt
+
+    pr = {
+        "pullRequestId": 12, "title": "J-2", "description": "d",
+        "sourceRefName": "refs/heads/j-2", "createdBy": {"uniqueName": "alice@x"},
+        "status": "completed", "creationDate": "2026-01-02T00:00:00Z",
+        "closedDate": "2026-01-03T00:00:00Z", "reviewers": [],
+    }
+    threads = {"value": [{
+        "threadContext": {"filePath": "a.py"},
+        "comments": [{"author": {"uniqueName": "bob@x"}, "content": "must fix",
+                      "publishedDate": "2026-01-02T01:00:00Z"}],
+    }]}
+
+    def handler(url, headers, params):
+        if url.endswith("/pullrequests"):
+            return _HttpResp(200, {"value": [pr]})
+        if url.endswith("/threads"):
+            return _HttpResp(200, threads)
+        return _HttpResp(200, {})
+
+    out = fetch.fetch_azure(["r1"], dt.date(2026, 1, 1), dt.date(2026, 1, 31),
+                            "org", "proj", "pat", http=_Http(handler))
+    prs, comments = out["prs"], out["pr_comments"]
+    assert len(prs) == 1 and prs[0]["number"] == 12 and prs[0]["state"] == "merged"
+    assert len(comments) == 1 and comments[0]["body"] == "must fix"
+    assert comments[0]["file_path"] == "a.py"
+
+
+def test_fetch_azure_connector_sends_basic_auth():
+    import datetime as dt
+
+    captured = {}
+
+    def handler(url, headers, params):
+        captured.update(headers)
+        return _HttpResp(200, {"value": []})
+
+    fetch.fetch_azure(["r1"], dt.date(2026, 1, 1), dt.date(2026, 1, 31),
+                      "org", "proj", "pat", http=_Http(handler))
+    assert captured["Authorization"].startswith("Basic ")
+
+
+def test_fetch_backlog_connector_end_to_end():
+    import datetime as dt
+
+    issue = {
+        "issueKey": "EX-1", "projectId": 1, "summary": "s", "estimatedHours": 4,
+        "status": {"id": 2, "name": "In Progress"}, "issueType": {"name": "Bug"},
+        "priority": {"name": "High"}, "created": "2026-01-02T00:00:00Z",
+        "updated": "2026-01-02T00:00:00Z", "category": [],
+    }
+    seen_params = []
+
+    def handler(url, headers, params):
+        seen_params.append(params)
+        if url.endswith("/projects/EX"):
+            return _HttpResp(200, {"id": 1, "projectKey": "EX"})
+        if url.endswith("/issues"):
+            return _HttpResp(200, [issue])
+        if url.endswith("/comments"):
+            return _HttpResp(200, [{
+                "createdUser": {"name": "bob"}, "created": "2026-01-02T01:00:00Z",
+                "content": "バグ",
+            }])
+        return _HttpResp(200, [])
+
+    out = fetch.fetch_backlog(["EX"], set(), dt.date(2026, 1, 1), dt.date(2026, 1, 31),
+                              "space", "secret", http=_Http(handler))
+    assert len(out["tickets"]) == 1 and out["tickets"][0]["project"] == "EX"
+    assert out["ticket_comments"][0]["body"] == "バグ"
+    called_api_key = [p for p in seen_params if "apiKey" in p]
+    assert called_api_key and called_api_key[0]["apiKey"] == "secret"
+
+
+def test_fetch_jira_connector_end_to_end():
+    import datetime as dt
+
+    raw = {
+        "key": "J-1",
+        "fields": {
+            "project": {"key": "J"}, "summary": "s",
+            "status": {"name": "In Progress", "statusCategory": {"key": "indeterminate"}},
+            "issuetype": {"name": "Story"}, "priority": {"name": "High"},
+            "customfield_1": 5, "created": "2026-01-02T00:00:00Z",
+            "updated": "2026-01-02T00:00:00Z", "labels": [],
+        },
+    }
+    captured = {}
+
+    def handler(url, headers, params):
+        captured["headers"] = headers
+        if url.endswith("/rest/api/3/search"):
+            return _HttpResp(200, {"issues": [raw], "total": 1})
+        if url.endswith("/comment"):
+            return _HttpResp(200, {"comments": [{
+                "author": {"displayName": "bob"}, "created": "2026-01-02T01:00:00Z",
+                "body": "must fix",
+            }], "total": 1})
+        return _HttpResp(200, {})
+
+    out = fetch.fetch_jira(["J"], set(), dt.date(2026, 1, 1), dt.date(2026, 1, 31),
+                           "https://jira.example/", "me@x", "tok", "customfield_1",
+                           http=_Http(handler))
+    assert out["tickets"][0]["key"] == "J-1" and out["tickets"][0]["points"] == 5
+    assert out["ticket_comments"][0]["body"] == "must fix"
+    assert captured["headers"]["Authorization"].startswith("Basic ")

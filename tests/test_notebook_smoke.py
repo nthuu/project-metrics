@@ -24,3 +24,6 @@ def test_notebook_executes_on_fixtures(tmp_path):
     )
     assert r.returncode == 0, r.stderr
     assert out.exists()
+    processed = tmp_path / "processed"
+    for name in ("tickets.csv", "prs.csv", "pr_comments_classified.csv", "ticket_comments_classified.csv"):
+        assert (processed / name).exists()

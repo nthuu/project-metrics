@@ -68,3 +68,28 @@ def test_write_csv_safe_neutralizes_formula(tmp_path):
     assert vals[0] == "'=cmd()" and vals[1] == "'+1" and vals[2] == "'-x"
     assert vals[3] == "'@y" and vals[4] == "'\tx"
     assert vals[5] == "normal" and vals[6] == "3"
+
+
+def test_write_csv_safe_all_string_dtype_column(tmp_path):
+    from metrics.normalize import write_csv_safe
+
+    df = pd.DataFrame({"body": pd.Series(["=1+1", "ok"], dtype="str")})
+    p = tmp_path / "out.csv"
+    write_csv_safe(df, p)
+    vals = pd.read_csv(p, dtype=str)["body"].tolist()
+    assert vals == ["'=1+1", "ok"]
+
+
+def test_load_all_marks_bot_comments(tmp_path):
+    (tmp_path / "github.json").write_text(json.dumps({
+        "prs": [],
+        "pr_comments": [
+            {"source": "github", "repo": "o/r", "pr_number": 1, "author": "dependabot[bot]",
+             "created": "2026-01-02T00:00:00Z", "body": "bump"},
+            {"source": "github", "repo": "o/r", "pr_number": 1, "author": "alice",
+             "created": "2026-01-02T00:00:00Z", "body": "LGTM"},
+        ],
+    }), encoding="utf-8")
+    data = load_all(tmp_path)
+    assert list(data["pr_comments"]["is_bot"]) == [True, False]
+    assert "is_bot" in data["ticket_comments"].columns

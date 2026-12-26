@@ -5,6 +5,8 @@ COMMENT_WEIGHT = 0.5
 LINES_DIVISOR = 100.0
 FILES_DIVISOR = 10.0
 DAYS_DIVISOR = 7.0
+DIFFICULTY_LOW = 3.0
+DIFFICULTY_HIGH = 8.0
 
 
 def score_ticket(
@@ -26,7 +28,7 @@ def score_ticket(
     return parts
 
 
-def level_for(score: float, low: float = 3.0, high: float = 8.0) -> str:
+def level_for(score: float, low: float = DIFFICULTY_LOW, high: float = DIFFICULTY_HIGH) -> str:
     if score < low:
         return "low"
     if score < high:

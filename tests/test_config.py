@@ -1,6 +1,9 @@
 import datetime as dt
 
-from metrics.config import load_teams, load_ticket_keys, months_between, team_size, unique_sources
+from metrics.config import (
+    load_teams, load_ticket_keys, months_between, months_window, previous_month,
+    team_size, team_sources, ticket_keys_by_month, unique_sources,
+)
 
 
 def test_load_teams_and_unique_sources(tmp_path):
@@ -41,3 +44,42 @@ def test_months_between():
     assert months_between(dt.date(2025, 11, 15), dt.date(2026, 2, 3)) == [
         "2025-11", "2025-12", "2026-01", "2026-02",
     ]
+
+
+def test_team_scope_helpers(tmp_path):
+    from metrics.config import (
+        list_teams, months_window, previous_month, team_sources,
+        ticket_keys_by_month, unique_sources as us,
+    )
+
+    p = tmp_path / "teams.yml"
+    p.write_text(
+        "teams:\n"
+        "  a:\n"
+        "    members: [{name: x}]\n"
+        "    azure: {repos: [r1]}\n"
+        "    github: {repos: [o/r]}\n"
+        "    backlog: {projects: [P]}\n"
+        "    jira: {projects: [J]}\n",
+        encoding="utf-8",
+    )
+    assert list_teams(p) == ["a"]
+    teams = load_teams(p)
+    assert team_sources(teams["a"]) == {
+        "azure_repos": ["r1"], "github_repos": ["o/r"],
+        "backlog_projects": ["P"], "jira_projects": ["J"],
+    }
+    assert us(teams)["jira_projects"] == ["J"]
+
+
+def test_ticket_keys_by_month_missing_file_is_empty(tmp_path):
+    d = tmp_path / "teams" / "a"
+    d.mkdir(parents=True)
+    (d / "tickets-2026-01.csv").write_text("key\nj-1\n", encoding="utf-8")
+    out = ticket_keys_by_month("a", ["2025-12", "2026-01"], teams_dir=tmp_path / "teams")
+    assert out == {"2025-12": set(), "2026-01": {"J-1"}}
+
+
+def test_month_math():
+    assert previous_month("2026-01") == "2025-12"
+    assert months_window("2026-02", 3) == ["2025-12", "2026-01", "2026-02"]

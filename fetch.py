@@ -1,4 +1,5 @@
 import argparse
+import base64
 import datetime as dt
 import json
 import os
@@ -8,24 +9,30 @@ from pathlib import Path
 import requests
 from dotenv import load_dotenv
 
-from metrics.config import load_teams, load_ticket_keys, months_between, unique_sources
+from metrics.config import load_teams, months_between, ticket_keys_by_month, unique_sources
 
 # ponytail: REST direct, no SDKs; pagination loops are sequential (fine for a 1-year report)
 
 
-def request_json(session, url, *, headers=None, params=None, retries=3, backoff=2.0):
-    last_resp = None
+def request_json(http, url, *, headers=None, params=None, retries=3, backoff=2.0, sleep=time.sleep):
+    if retries < 1:
+        raise ValueError("retries must be >= 1")
     for attempt in range(retries):
-        resp = session.get(url, headers=headers, params=params, timeout=60)
-        last_resp = resp
+        resp = http.get(url, headers=headers, params=params, timeout=60)
         if resp.status_code == 429 or resp.status_code >= 500:
             if attempt < retries - 1:
-                time.sleep(backoff * (attempt + 1))
+                sleep(backoff * (attempt + 1))
                 continue
         if resp.status_code >= 400:
             resp.raise_for_status()
         return resp.json()
-    last_resp.raise_for_status()
+
+
+def fetch_window(since: dt.date, until: dt.date) -> tuple[dt.datetime, dt.datetime]:
+    cutoff = dt.datetime(since.year, since.month, since.day, tzinfo=dt.timezone.utc)
+    end_excl = (dt.datetime(until.year, until.month, until.day, tzinfo=dt.timezone.utc)
+                + dt.timedelta(days=1))
+    return cutoff, end_excl
 
 
 def _strip_prefix(ref: str) -> str:
@@ -39,11 +46,11 @@ def before_end(value, end_excl: dt.datetime) -> bool:
     return dt.datetime.fromisoformat(value.replace("Z", "+00:00")) < end_excl
 
 
-def github_list(session, url, headers, params=None) -> list:
+def github_list(http, url, headers, params=None) -> list:
     items = []
     page = 1
     while True:
-        batch = request_json(session, url, headers=headers,
+        batch = request_json(http, url, headers=headers,
                              params={**(params or {}), "per_page": 100, "page": page})
         if not batch:
             break
@@ -54,11 +61,12 @@ def github_list(session, url, headers, params=None) -> list:
     return items
 
 
-def jira_comments(session, url) -> list:
+def jira_comments(http, url, headers=None) -> list:
     out = []
     start = 0
     while True:
-        payload = request_json(session, url, params={"startAt": start, "maxResults": 100})
+        payload = request_json(http, url, headers=headers,
+                               params={"startAt": start, "maxResults": 100})
         batch = payload.get("comments") or []
         out.extend(batch)
         start += len(batch)
@@ -206,15 +214,19 @@ def _parse_ts(value: str | None) -> dt.datetime | None:
     return dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
-def fetch_github(repos, since: dt.date, until: dt.date, token: str) -> dict:
-    session = requests.Session()
+def _basic_auth(user: str, secret: str) -> str:
+    token = base64.b64encode(f"{user}:{secret}".encode()).decode()
+    return f"Basic {token}"
+
+
+def fetch_github(repos, since: dt.date, until: dt.date, token: str, *, http=None) -> dict:
+    http = http or requests.Session()
     base = "https://api.github.com"
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
     }
-    cutoff = dt.datetime(since.year, since.month, since.day, tzinfo=dt.timezone.utc)
-    end_excl = dt.datetime(until.year, until.month, until.day, tzinfo=dt.timezone.utc) + dt.timedelta(days=1)
+    cutoff, end_excl = fetch_window(since, until)
     prs, comments = [], []
     for repo in repos:
         seen = set()
@@ -224,7 +236,7 @@ def fetch_github(repos, since: dt.date, until: dt.date, token: str) -> dict:
             if n in seen or not before_end(raw.get("created_at"), end_excl):
                 return
             seen.add(n)
-            detail = request_json(session, f"{base}/repos/{repo}/pulls/{n}", headers=headers)
+            detail = request_json(http, f"{base}/repos/{repo}/pulls/{n}", headers=headers)
             prs.append(map_github_pr(raw, repo, detail))
             for kind, sub, extra in (
                 ("review_comment", "pulls", "comments"),
@@ -232,7 +244,7 @@ def fetch_github(repos, since: dt.date, until: dt.date, token: str) -> dict:
                 ("issue_comment", "issues", "comments"),
             ):
                 url = f"{base}/repos/{repo}/{sub}/{n}/{extra}"
-                for c in github_list(session, url, headers):
+                for c in github_list(http, url, headers):
                     created = c.get("created_at") or c.get("submitted_at")
                     if before_end(created, end_excl):
                         comments.append(map_github_comment(c, repo, n, kind))
@@ -240,7 +252,7 @@ def fetch_github(repos, since: dt.date, until: dt.date, token: str) -> dict:
         page = 1
         while True:
             raw_prs = request_json(
-                session, f"{base}/repos/{repo}/pulls", headers=headers,
+                http, f"{base}/repos/{repo}/pulls", headers=headers,
                 params={"state": "all", "sort": "updated", "direction": "desc",
                         "per_page": 100, "page": page},
             )
@@ -259,27 +271,25 @@ def fetch_github(repos, since: dt.date, until: dt.date, token: str) -> dict:
 
         # PRs still open that were not updated within the window
         for raw in github_list(
-            session, f"{base}/repos/{repo}/pulls", headers,
+            http, f"{base}/repos/{repo}/pulls", headers,
             {"state": "open", "sort": "updated", "direction": "desc"},
         ):
             add_pr(raw)
     return {"prs": prs, "pr_comments": comments}
 
 
-def fetch_azure(repos, since: dt.date, until: dt.date) -> dict:
-    session = requests.Session()
-    org = os.environ["AZURE_ORG"]
-    project = os.environ["AZURE_PROJECT"]
-    session.auth = ("", os.environ["AZURE_PAT"])
-    cutoff = dt.datetime(since.year, since.month, since.day, tzinfo=dt.timezone.utc)
-    end_excl = dt.datetime(until.year, until.month, until.day, tzinfo=dt.timezone.utc) + dt.timedelta(days=1)
+def fetch_azure(repos, since: dt.date, until: dt.date, org: str, project: str, pat: str,
+                *, http=None) -> dict:
+    http = http or requests.Session()
+    headers = {"Authorization": _basic_auth("", pat)}
+    cutoff, end_excl = fetch_window(since, until)
     prs, comments = [], []
     for repo in repos:
         base = f"https://dev.azure.com/{org}/{project}/_apis/git/repositories/{repo}"
         skip = 0
         while True:
             payload = request_json(
-                session, f"{base}/pullrequests",
+                http, f"{base}/pullrequests", headers=headers,
                 params={"api-version": "7.1", "searchCriteria.status": "all",
                         "$top": 100, "$skip": skip},
             )
@@ -294,7 +304,8 @@ def fetch_azure(repos, since: dt.date, until: dt.date) -> dict:
                 prs.append(mapped)
                 pid = mapped["number"]
                 threads = request_json(
-                    session, f"{base}/pullrequests/{pid}/threads", params={"api-version": "7.1"},
+                    http, f"{base}/pullrequests/{pid}/threads", headers=headers,
+                    params={"api-version": "7.1"},
                 ).get("value") or []
                 for thread in threads:
                     file_path = (thread.get("threadContext") or {}).get("filePath")
@@ -312,18 +323,17 @@ def fetch_azure(repos, since: dt.date, until: dt.date) -> dict:
     return {"prs": prs, "pr_comments": comments}
 
 
-def fetch_backlog(projects, keys, since: dt.date, until: dt.date) -> dict:
-    session = requests.Session()
-    space = os.environ["BACKLOG_SPACE"]
-    api_key = os.environ["BACKLOG_API_KEY"]
+def fetch_backlog(projects, keys, since: dt.date, until: dt.date, space: str, api_key: str,
+                  *, http=None) -> dict:
+    http = http or requests.Session()
     base = f"https://{space}.backlog.com/api/v2"
     project_ids = {}
     for key in projects:
-        info = request_json(session, f"{base}/projects/{key}", params={"apiKey": api_key})
+        info = request_json(http, f"{base}/projects/{key}", params={"apiKey": api_key})
         project_ids[info["id"]] = info.get("projectKey", key)
     tickets, comments = [], []
     seen = set()
-    end_excl = dt.datetime(until.year, until.month, until.day, tzinfo=dt.timezone.utc) + dt.timedelta(days=1)
+    _, end_excl = fetch_window(since, until)
 
     def add_issue(raw):
         key = raw.get("issueKey")
@@ -336,7 +346,7 @@ def fetch_backlog(projects, keys, since: dt.date, until: dt.date) -> dict:
     def scan_issues(params):
         offset = 0
         while True:
-            batch = request_json(session, f"{base}/issues", params={
+            batch = request_json(http, f"{base}/issues", params={
                 "apiKey": api_key, "count": 100, "offset": offset, **params,
             })
             for raw in batch or []:
@@ -354,14 +364,14 @@ def fetch_backlog(projects, keys, since: dt.date, until: dt.date) -> dict:
         if key in seen:
             continue
         try:
-            add_issue(request_json(session, f"{base}/issues/{key}", params={"apiKey": api_key}))
+            add_issue(request_json(http, f"{base}/issues/{key}", params={"apiKey": api_key}))
         except requests.HTTPError:
             continue
 
     for ticket_key in sorted(seen):
         offset = 0
         while True:
-            batch = request_json(session, f"{base}/issues/{ticket_key}/comments", params={
+            batch = request_json(http, f"{base}/issues/{ticket_key}/comments", params={
                 "apiKey": api_key, "count": 100, "offset": offset,
             })
             for raw in batch or []:
@@ -374,15 +384,15 @@ def fetch_backlog(projects, keys, since: dt.date, until: dt.date) -> dict:
     return {"tickets": tickets, "ticket_comments": comments}
 
 
-def fetch_jira(projects, keys, since: dt.date, until: dt.date) -> dict:
-    session = requests.Session()
-    base = os.environ["JIRA_BASE_URL"].rstrip("/")
-    session.auth = (os.environ["JIRA_EMAIL"], os.environ["JIRA_API_TOKEN"])
-    session.headers["Accept"] = "application/json"
-    sp_field = os.environ.get("JIRA_STORY_POINTS_FIELD") or None
+def fetch_jira(projects, keys, since: dt.date, until: dt.date, base_url: str, email: str, token: str,
+               story_points_field: str | None = None, *, http=None) -> dict:
+    http = http or requests.Session()
+    base = base_url.rstrip("/")
+    headers = {"Authorization": _basic_auth(email, token), "Accept": "application/json"}
+    sp_field = story_points_field or None
     tickets, comments = [], []
     seen = set()
-    end_excl = dt.datetime(until.year, until.month, until.day, tzinfo=dt.timezone.utc) + dt.timedelta(days=1)
+    _, end_excl = fetch_window(since, until)
 
     def add_issue(raw):
         key = raw.get("key")
@@ -394,7 +404,7 @@ def fetch_jira(projects, keys, since: dt.date, until: dt.date) -> dict:
     def run_search(jql):
         start = 0
         while True:
-            payload = request_json(session, f"{base}/rest/api/3/search", params={
+            payload = request_json(http, f"{base}/rest/api/3/search", headers=headers, params={
                 "jql": jql, "startAt": start, "maxResults": 100, "fields": "*all",
             })
             batch = payload.get("issues") or []
@@ -414,27 +424,18 @@ def fetch_jira(projects, keys, since: dt.date, until: dt.date) -> dict:
         if key in seen:
             continue
         try:
-            add_issue(request_json(session, f"{base}/rest/api/3/issue/{key}"))
+            add_issue(request_json(http, f"{base}/rest/api/3/issue/{key}", headers=headers))
         except requests.HTTPError:
             continue
 
     for ticket_key in sorted(seen):
-        for raw in jira_comments(session, f"{base}/rest/api/3/issue/{ticket_key}/comment"):
+        for raw in jira_comments(
+            http, f"{base}/rest/api/3/issue/{ticket_key}/comment", headers=headers,
+        ):
             if before_end(raw.get("created"), end_excl):
                 comments.append(map_jira_comment(raw, ticket_key))
 
     return {"tickets": tickets, "ticket_comments": comments}
-
-
-def collect_ticket_keys(teams: dict, months: list[str], teams_dir="teams") -> set[str]:
-    keys = set()
-    for team in teams:
-        for ym in months:
-            try:
-                keys |= load_ticket_keys(team, ym, teams_dir=teams_dir)
-            except FileNotFoundError:
-                continue
-    return keys
 
 
 def main(argv=None):
@@ -453,20 +454,30 @@ def main(argv=None):
     teams = load_teams(args.teams)
     sources_cfg = unique_sources(teams)
     months = months_between(args.from_date, args.to_date)
-    ticket_keys = collect_ticket_keys(teams, months, teams_dir=args.teams_dir)
+    ticket_keys = set()
+    for team in teams:
+        for keys in ticket_keys_by_month(team, months, teams_dir=args.teams_dir).values():
+            ticket_keys |= keys
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
+    env = os.environ
 
     fetchers = {
-        "azure": lambda: fetch_azure(sources_cfg["azure_repos"], args.from_date, args.to_date),
+        "azure": lambda: fetch_azure(
+            sources_cfg["azure_repos"], args.from_date, args.to_date,
+            env["AZURE_ORG"], env["AZURE_PROJECT"], env["AZURE_PAT"],
+        ),
         "github": lambda: fetch_github(
-            sources_cfg["github_repos"], args.from_date, args.to_date, os.environ["GITHUB_TOKEN"],
+            sources_cfg["github_repos"], args.from_date, args.to_date, env["GITHUB_TOKEN"],
         ),
         "backlog": lambda: fetch_backlog(
             sources_cfg["backlog_projects"], ticket_keys, args.from_date, args.to_date,
+            env["BACKLOG_SPACE"], env["BACKLOG_API_KEY"],
         ),
         "jira": lambda: fetch_jira(
             sources_cfg["jira_projects"], ticket_keys, args.from_date, args.to_date,
+            env["JIRA_BASE_URL"], env["JIRA_EMAIL"], env["JIRA_API_TOKEN"],
+            env.get("JIRA_STORY_POINTS_FIELD"),
         ),
     }
     for name in [s.strip() for s in args.sources.split(",") if s.strip()]:

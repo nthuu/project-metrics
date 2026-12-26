@@ -29,20 +29,21 @@ TEAM=team-a MONTH=2026-01 .venv/Scripts/python -m jupyter nbconvert --to noteboo
 
 Two-stage pipeline, local-only (no LLM/external analysis API):
 
-1. **Fetch** — `fetch.py` calls REST APIs directly with `requests` (Azure DevOps, GitHub github.com, Backlog Nulab, Jira Cloud), maps raw API objects to a common record schema via `map_*` functions, and writes `data/raw/<source>.json`. PR sources (`azure`, `github`) hold `{"prs": [...], "pr_comments": [...]}`; ticket sources (`backlog`, `jira`) hold `{"tickets": [...], "ticket_comments": [...]}`. Network/pagination helpers: `request_json` (retry on 429/5xx), `github_list`, `jira_comments`, `before_end`.
-2. **Analyze** — `metrics/` holds pure, tested functions; `analysis.ipynb` is only a display layer calling `build_team_report`.
+1. **Fetch** — `fetch.py` calls REST APIs directly with `requests` (Azure DevOps, GitHub github.com, Backlog Nulab, Jira Cloud), maps raw API objects to a common record schema via `map_*` functions, and writes `data/raw/<source>.json`. PR sources (`azure`, `github`) hold `{"prs": [...], "pr_comments": [...]}`; ticket sources (`backlog`, `jira`) hold `{"tickets": [...], "ticket_comments": [...]}`. Connectors take credentials and an optional `http` adapter as parameters (read from env only in `main`); shared helpers: `request_json` (retry on 429/5xx), `fetch_window`, `github_list`, `jira_comments`, `before_end`.
+2. **Analyze** — `metrics/` holds pure, tested functions; `analysis.ipynb` is only a display layer: it imports `build_team_report`, `write_processed_csvs`, `list_teams` and the threshold constants, nothing from the pipeline internals.
 
-Data flow in `metrics/report.py::build_team_report`:
-`normalize.load_all` (raw JSON → typed DataFrames, all timestamps UTC via `format="mixed"`) → filter to the team's scope → `classify.label_comments` (drops bots, assigns labels) → `join.attach_ticket_keys` (regex per team's project keys on PR title/description/branch) → `join.link_prs_to_tickets` → `difficulty.compute_difficulty` → `pr_metrics` / `comment_metrics` / `ticket_metrics` for each of the last `prev_months+1` months (`trend`) and the current month, plus `retro_points` and `examples`.
+Data flow inside `metrics/report.py::build_team_report` (the report module is the pipeline seam):
+`normalize.load_all` (raw JSON → typed DataFrames, all timestamps UTC via `format="mixed"`, comment frames get `is_bot`) → scope via `config.team_sources` + `config.ticket_keys_by_month` (trend months from `config.months_window`) → `classify.filter_comments` (one filter: drops bots, adds `label`, keeps empty-body comments with `label=None` for review timing) → `join.attach_ticket_keys` → `join.link_prs_to_tickets` → `difficulty.compute_difficulty` → private `_pr_metrics` / `_comment_metrics` / `_ticket_metrics` per month. Returns `{team, month, current, trend, retro, examples, frames}`; `frames` are the scoped/labeled frames that `write_processed_csvs(report, out_dir)` exports through `write_csv_safe`.
 
 Key rules that span files:
-- **Team scope** lives in `teams.yml` (members, Azure/GitHub repos, Backlog/Jira projects). Team ticket scope is **only** keys in `teams/<team>/tickets-YYYY-MM.csv` (column `key`), not every ticket in the team's projects — that list is also the completion-rate denominator.
+- **Team scope** lives in `teams.yml` (members, Azure/GitHub repos, Backlog/Jira projects). Team ticket scope is **only** keys in `teams/<team>/tickets-YYYY-MM.csv` (column `key`) — every ticket metric (closed, open-too-long, difficulty, lead time) is scoped to that month's list; the list length is the completion-rate denominator. Missing month files mean no keys (`config.ticket_keys_by_month`).
 - **Comment labels** (`blocker → major → minor → nit → question → praise → unclassified`) are first-match rules over `metrics/classify.KEYWORDS`; ASCII keywords match on word boundaries, Japanese/symbol keywords by substring. No match → `unclassified` (report shows its ratio). Edit the keyword table there.
-- **Difficulty** is a transparent weighted sum (`metrics/difficulty.py`: points + 0.5×comments + lines/100 + files/10 + days/7); levels `<3` low, `<8` medium, else high. Azure PRs have no additions/deletions, so size medians ignore nulls.
-- **Metrics bucketed by event date** (PR opened by `created`, merged by `merged_at`, comment by `created`, ticket closed by `closed`), not by fetch date. Timestamps compared in UTC.
+- **Difficulty** is a transparent weighted sum (`metrics/difficulty.py`: points + 0.5×comments + lines/100 + files/10 + days/7); levels use `DIFFICULTY_LOW = 3.0` / `DIFFICULTY_HIGH = 8.0`. Azure PRs have no additions/deletions, so size medians ignore nulls.
+- **Metrics bucketed by event date** (PR opened by `created`, merged by `merged_at`, comment by `created`, ticket closed by `closed`), not by fetch date. Timestamps compared in UTC. PR comments join PRs on `(source, repo, pr_number)`; links join on `(source, repo, number)`.
+- **Single comment filter**: `filter_comments` drops bots once; flow metrics (first review, comments/PR) use all non-bot comments (including empty-body reviews), quality metrics (`comment_metrics`, `examples`) use only rows with a `label`.
 - **No per-author tables or cross-team rankings** — reports are aggregate per team/month. Keep it that way; it is a deliberate anti-goal in the spec.
 - Backlog: status ids 3 (Resolved) and 4 (Closed) count as `done`. Epic/Sub-task types are excluded from ticket metrics (`EXCLUDED_ISSUE_TYPES`).
-- Notebook ends by writing labeled/processed frames to `data/processed/` (env `PROCESSED_DIR`).
+- Notebook ends by calling `write_processed_csvs(report, PROCESSED_DIR)` (default `data/processed/` env `PROCESSED_DIR`), writing the report's scoped frames.
 
 Credentials come only from `.env` (`dotenv.load_dotenv()` in `fetch.main`; see `.env.example`); notebook and tests never read `.env`. `.env`, `data/`, `.venv/`, `.superpowers/` are git-ignored.
 

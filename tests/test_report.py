@@ -1,158 +1,270 @@
+import json
+
 import pandas as pd
 
-from metrics.report import comment_metrics, month_bounds, pr_metrics, retro_points, ticket_metrics
+from metrics.report import build_team_report, write_processed_csvs
 
 
-def ts(s):
-    return pd.Timestamp(s, tz="UTC")
+def _ylist(xs):
+    return "[" + ", ".join(xs) + "]"
 
 
-def test_month_bounds():
-    s, e = month_bounds("2026-01")
-    assert s == ts("2026-01-01") and e == ts("2026-02-01")
-
-
-def test_pr_metrics_basic():
-    prs = pd.DataFrame([
-        {"source": "github", "repo": "o/r", "number": 1,
-         "created": ts("2026-01-02"), "merged_at": ts("2026-01-02 12:00"),
-         "additions": 10, "deletions": 20, "ticket_keys": ["P-1"]},
-        {"source": "github", "repo": "o/r", "number": 2,
-         "created": ts("2026-01-05"), "merged_at": pd.NaT,
-         "additions": 30, "deletions": 40, "ticket_keys": []},
-    ])
-    comments = pd.DataFrame([
-        {"repo": "o/r", "pr_number": 1, "created": ts("2026-01-02 02:00")},
-    ])
-    m = pr_metrics(prs, comments, ts("2026-01-01"), ts("2026-02-01"), member_count=2)
-    assert m["opened"] == 2 and m["merged"] == 1
-    assert m["median_merge_hours"] == 12.0
-    assert m["median_first_review_hours"] == 2.0
-    assert m["median_pr_size"] == 50
-    assert m["prs_with_ticket_ratio"] == 0.5
-    assert m["merged_per_member"] == 0.5
-
-
-def test_comment_metrics_labels_and_priority():
-    pr_c = pd.DataFrame([
-        {"created": ts("2026-01-03"), "label": "blocker"},
-        {"created": ts("2026-01-04"), "label": "nit"},
-        {"created": ts("2026-02-01"), "label": "major"},
-    ])
-    t_c = pd.DataFrame([
-        {"created": ts("2026-01-05"), "label": "unclassified"},
-    ])
-    m = comment_metrics(pr_c, t_c, ts("2026-01-01"), ts("2026-02-01"))
-    assert m["counts"]["blocker"] == 1 and m["counts"]["praise"] == 0
-    assert m["total"] == 3
-    assert m["blocker_major_ratio"] == round(1 / 3, 4)
-    assert m["unclassified_ratio"] == round(1 / 3, 4)
-
-
-def test_ticket_metrics_completion_and_open_long():
-    tickets = pd.DataFrame([
-        {"source": "jira", "key": "J-1", "status_category": "done",
-         "created": ts("2026-01-01"), "updated": ts("2026-01-03"),
-         "closed": ts("2026-01-03"), "difficulty_level": "high"},
-        {"source": "jira", "key": "J-2", "status_category": "open",
-         "created": ts("2025-12-01"), "updated": ts("2026-01-02"),
-         "closed": pd.NaT, "difficulty_level": "low"},
-    ])
-    links = pd.DataFrame(columns=["ticket_key", "pr_source", "repo", "number"])
-    tc = pd.DataFrame(columns=["ticket_key", "created", "author", "body", "label"])
-    m = ticket_metrics(tickets, tc, links, pd.DataFrame(), {"J-1", "J-2"},
-                       ts("2026-01-01"), ts("2026-02-01"))
-    assert m["in_list"] == 2 and m["closed_in_month"] == 1
-    assert m["completion_rate"] == 0.5
-    assert m["median_lead_days"] == 2.0
-    assert m["open_too_long"] == 1
-    assert m["difficulty_counts"] == {"low": 1, "medium": 0, "high": 1}
-
-
-def test_retro_points_rules():
-    cur = {
-        "comments": {"blocker_major_ratio": 0.3, "unclassified_ratio": 0.4},
-        "pr": {"median_merge_hours": 24},
-        "tickets": {"completion_rate": 0.5},
-    }
-    prev = {
-        "comments": {"blocker_major_ratio": 0.2},
-        "pr": {"median_merge_hours": 10},
-    }
-    lines = retro_points(cur, prev)
-    text = "\n".join(lines)
-    assert "80%" in text
-    assert "blocker/major" in text
-    assert "merge PR" in text
-    assert "chưa phân loại" in text
-
-
-def test_pr_metrics_azure_unknown_size_not_zero():
-    prs = pd.DataFrame([{
-        "source": "azure", "repo": "r", "number": 1,
-        "created": ts("2026-01-02"), "merged_at": pd.NaT,
-        "additions": None, "deletions": None, "ticket_keys": [],
-    }])
-    comments = pd.DataFrame(columns=["repo", "pr_number", "created"])
-    m = pr_metrics(prs, comments, ts("2026-01-01"), ts("2026-02-01"), 1)
-    assert m["median_pr_size"] is None
-
-
-def test_exclude_ticket_types_default():
-    from metrics.report import exclude_ticket_types
-
-    t = pd.DataFrame([
-        {"key": "J-1", "type": "Story"},
-        {"key": "J-2", "type": "Epic"},
-        {"key": "J-3", "type": "Sub-task"},
-    ])
-    assert list(exclude_ticket_types(t)["key"]) == ["J-1"]
-
-
-def test_build_team_report_scopes_to_monthly_list(tmp_path):
-    import json
-
-    from metrics.report import build_team_report
-
-    teams = tmp_path / "teams.yml"
-    teams.write_text(
+def _setup(
+    tmp_path,
+    *,
+    members=1,
+    azure_repos=(),
+    github_repos=("o/r",),
+    jira_projects=("J",),
+    months=None,
+    github=None,
+    jira=None,
+    azure=None,
+    backlog=None,
+):
+    member_lines = "\n".join(f"      - {{name: m{i}}}" for i in range(members))
+    (tmp_path / "teams.yml").write_text(
         "teams:\n"
         "  t:\n"
-        "    members: [{name: a}]\n"
-        "    azure: {repos: []}\n"
-        "    github: {repos: []}\n"
+        "    members:\n"
+        f"{member_lines}\n"
+        f"    azure: {{repos: {_ylist(list(azure_repos))}}}\n"
+        f"    github: {{repos: {_ylist(list(github_repos))}}}\n"
         "    backlog: {projects: []}\n"
-        "    jira: {projects: [J]}\n",
+        f"    jira: {{projects: {_ylist(list(jira_projects))}}}\n",
         encoding="utf-8",
     )
     tdir = tmp_path / "teams" / "t"
     tdir.mkdir(parents=True)
-    (tdir / "tickets-2026-01.csv").write_text("key\nJ-1\n", encoding="utf-8")
+    for ym, keys in (months or {}).items():
+        (tdir / f"tickets-{ym}.csv").write_text(
+            "key\n" + "".join(f"{k}\n" for k in keys), encoding="utf-8",
+        )
     raw = tmp_path / "raw"
     raw.mkdir()
-    (raw / "jira.json").write_text(json.dumps({
+    (raw / "github.json").write_text(
+        json.dumps(github or {"prs": [], "pr_comments": []}), encoding="utf-8",
+    )
+    (raw / "jira.json").write_text(
+        json.dumps(jira or {"tickets": [], "ticket_comments": []}), encoding="utf-8",
+    )
+    if azure is not None:
+        (raw / "azure.json").write_text(json.dumps(azure), encoding="utf-8")
+    if backlog is not None:
+        (raw / "backlog.json").write_text(json.dumps(backlog), encoding="utf-8")
+    return {
+        "data_dir": raw,
+        "teams_path": tmp_path / "teams.yml",
+        "teams_dir": tmp_path / "teams",
+    }
+
+
+def _report(tmp_path, month="2026-01", prev_months=5, **setup_kw):
+    paths = _setup(tmp_path, **setup_kw)
+    return build_team_report("t", month, **paths, prev_months=prev_months)
+
+
+def test_report_metrics_end_to_end(tmp_path):
+    pr1 = {
+        "source": "github", "repo": "o/r", "number": 1, "title": "J-1 fix",
+        "description": "", "branch": "j-1", "author": "alice", "state": "closed",
+        "created": "2026-01-02T00:00:00Z", "merged_at": "2026-01-02T12:00:00Z",
+        "closed_at": "2026-01-02T12:00:00Z", "reviewers": [],
+        "files_changed": 2, "additions": 10, "deletions": 20, "commits_count": 1,
+    }
+    pr2 = {
+        **pr1, "number": 2, "title": "chore", "branch": "chore",
+        "created": "2026-01-05T00:00:00Z", "merged_at": None, "closed_at": None,
+        "files_changed": 1, "additions": 30, "deletions": 40,
+    }
+    github = {
+        "prs": [pr1, pr2],
+        "pr_comments": [
+            {"source": "github", "repo": "o/r", "pr_number": 1, "kind": "review_comment",
+             "author": "bob", "created": "2026-01-02T02:00:00Z", "file_path": "a.py",
+             "body": "must fix"},
+            {"source": "github", "repo": "o/r", "pr_number": 1, "kind": "review_comment",
+             "author": "dependabot[bot]", "created": "2026-01-02T00:30:00Z",
+             "file_path": "a.py", "body": "bug"},
+        ],
+    }
+    jira = {
+        "tickets": [{
+            "source": "jira", "key": "J-1", "project": "J", "title": "s",
+            "status": "Done", "status_category": "done", "type": "Story",
+            "priority": "High", "points": 3, "created": "2026-01-01T00:00:00Z",
+            "updated": "2026-01-03T00:00:00Z", "closed": "2026-01-03T00:00:00Z",
+            "assignee": "Alice", "reporter": "Bob", "labels": [],
+        }],
+        "ticket_comments": [{
+            "source": "jira", "ticket_key": "J-1", "author": "alice",
+            "created": "2026-01-02T00:00:00Z", "body": "バグです",
+        }],
+    }
+    rep = _report(
+        tmp_path, members=2, months={"2026-01": ["J-1"]}, github=github, jira=jira,
+    )
+    pr, com, tic = rep["current"]["pr"], rep["current"]["comments"], rep["current"]["tickets"]
+
+    assert pr["opened"] == 2 and pr["merged"] == 1
+    assert pr["median_merge_hours"] == 12.0
+    assert pr["median_first_review_hours"] == 2.0
+    assert pr["median_comments_per_pr"] == 0.5
+    assert pr["median_pr_size"] == 50
+    assert pr["prs_with_ticket_ratio"] == 0.5
+    assert pr["merged_per_member"] == 0.5
+
+    assert com["counts"]["blocker"] == 1 and com["counts"]["major"] == 1
+    assert com["total"] == 2
+    assert com["blocker_major_ratio"] == 1.0 and com["unclassified_ratio"] == 0.0
+
+    assert tic["in_list"] == 1 and tic["closed_in_month"] == 1
+    assert tic["completion_rate"] == 1.0 and tic["closed_per_member"] == 0.5
+    assert tic["median_lead_days"] == 2.0
+    assert tic["difficulty_counts"] == {"low": 0, "medium": 1, "high": 0}
+    assert tic["type_counts"] == {"Story": 1} and tic["status_counts"] == {"Done": 1}
+    assert tic["tickets_with_blocker_ratio"] == 1.0
+    assert tic["median_prs_per_ticket"] == 1.0
+    assert tic["median_ticket_to_merge_days"] == 1.5
+    assert tic["open_too_long"] == 0
+    assert "diff_days" in tic["difficulty_breakdown"]
+
+    assert rep["retro"] == []
+    assert rep["examples"]["blocker"] == ["must fix"]
+    frames = rep["frames"]
+    assert set(frames) == {"tickets", "prs", "pr_comments", "ticket_comments"}
+    assert frames["prs"]["ticket_keys"].tolist() == [["J-1"], []]
+    assert "difficulty_level" in frames["tickets"].columns
+    assert len(frames["pr_comments"]) == 1  # bot dropped
+
+    paths = write_processed_csvs(rep, tmp_path / "processed")
+    assert set(paths) == {"tickets", "prs", "pr_comments", "ticket_comments"}
+    for path in paths.values():
+        assert path.exists()
+    written = pd.read_csv(paths["tickets"], dtype=str)
+    assert written.loc[0, "key"] == "J-1"
+
+
+def test_report_empty_month_and_bot_comment_filter(tmp_path):
+    rep = _report(tmp_path, months={"2026-01": ["J-1"]})
+    tic = rep["current"]["tickets"]
+    assert tic["in_list"] == 1 and tic["closed_in_month"] == 0
+    assert tic["completion_rate"] == 0.0
+    assert tic["closed_per_member"] == 0.0
+    assert tic["open_too_long"] == 0
+    assert tic["difficulty_counts"] == {"low": 0, "medium": 0, "high": 0}
+    assert rep["current"]["pr"]["opened"] == 0
+    assert rep["current"]["comments"]["total"] == 0
+
+    github = {
+        "prs": [{
+            "source": "github", "repo": "o/r", "number": 1, "title": "x",
+            "branch": "x", "author": "alice", "created": "2026-01-02T00:00:00Z",
+            "state": "open",
+        }],
+        "pr_comments": [
+            {"source": "github", "repo": "o/r", "pr_number": 1, "kind": "review_comment",
+             "author": "dependabot[bot]", "created": "2026-01-01T00:00:00Z", "body": "bug"},
+            {"source": "github", "repo": "o/r", "pr_number": 1, "kind": "review_summary",
+             "author": "bob", "created": "2026-01-02T01:00:00Z", "body": ""},
+        ],
+    }
+    b_dir = tmp_path / "b"
+    b_dir.mkdir()
+    rep2 = _report(b_dir, months={"2026-01": []}, github=github)
+    pr = rep2["current"]["pr"]
+    assert pr["median_first_review_hours"] == 1.0
+    assert pr["median_comments_per_pr"] == 1.0
+    assert rep2["current"]["comments"]["total"] == 0
+
+
+def test_report_excludes_epic_and_scopes_to_monthly_list(tmp_path):
+    jira = {
         "tickets": [
             {"source": "jira", "key": "J-1", "project": "J", "type": "Story",
-             "status_category": "done", "created": "2026-01-01T00:00:00Z",
+             "status": "Done", "status_category": "done", "created": "2026-01-01T00:00:00Z",
              "updated": "2026-01-02T00:00:00Z", "closed": "2026-01-02T00:00:00Z"},
-            {"source": "jira", "key": "J-9", "project": "J", "type": "Story",
-             "status_category": "open", "created": "2025-11-01T00:00:00Z",
-             "updated": "2026-01-02T00:00:00Z", "closed": None},
+            {"source": "jira", "key": "J-2", "project": "J", "type": "Epic",
+             "status": "In Progress", "status_category": "open",
+             "created": "2026-01-01T00:00:00Z", "updated": "2026-01-01T00:00:00Z",
+             "closed": None},
+            {"source": "jira", "key": "J-3", "project": "J", "type": "Story",
+             "status": "Done", "status_category": "done", "created": "2025-11-01T00:00:00Z",
+             "updated": "2026-01-02T00:00:00Z", "closed": "2026-01-02T00:00:00Z"},
         ],
         "ticket_comments": [
             {"source": "jira", "ticket_key": "J-1", "author": "a",
              "created": "2026-01-01T12:00:00Z", "body": "must fix"},
-            {"source": "jira", "ticket_key": "J-9", "author": "a",
+            {"source": "jira", "ticket_key": "J-3", "author": "a",
              "created": "2026-01-01T12:00:00Z", "body": "bug"},
         ],
-    }), encoding="utf-8")
-    rep = build_team_report("t", "2026-01", data_dir=raw, teams_path=teams,
-                            teams_dir=tmp_path / "teams")
+    }
+    rep = _report(tmp_path, months={"2026-01": ["J-1", "J-2"]}, jira=jira)
     tic = rep["current"]["tickets"]
-    assert tic["in_list"] == 1 and tic["closed_in_month"] == 1
+    assert tic["in_list"] == 2
     assert sum(tic["difficulty_counts"].values()) == 1
-    assert tic["closed_per_member"] == 1.0
     assert tic["open_too_long"] == 0
-    assert rep["current"]["comments"]["counts"]["blocker"] == 1
-    assert "blocker" in rep["examples"]
-    assert "difficulty_breakdown" in tic
+    com = rep["current"]["comments"]
+    assert com["total"] == 1 and com["counts"]["blocker"] == 1
+
+
+def test_report_azure_unknown_size_not_zero(tmp_path):
+    azure = {
+        "prs": [{
+            "source": "azure", "repo": "r1", "number": 1, "title": "x", "branch": "x",
+            "author": "alice", "state": "open", "created": "2026-01-02T00:00:00Z",
+            "merged_at": None, "closed_at": None, "additions": None, "deletions": None,
+        }],
+        "pr_comments": [],
+    }
+    rep = _report(tmp_path, azure_repos=("r1",), azure=azure)
+    assert rep["current"]["pr"]["median_pr_size"] is None
+    assert rep["current"]["pr"]["opened"] == 1
+
+
+def test_report_trend_and_retro(tmp_path):
+    jira = {
+        "tickets": [
+            {"source": "jira", "key": "J-D1", "project": "J", "type": "Story",
+             "status": "Done", "status_category": "done", "created": "2025-12-01T00:00:00Z",
+             "updated": "2025-12-03T00:00:00Z", "closed": "2025-12-03T00:00:00Z"},
+            {"source": "jira", "key": "J-J1", "project": "J", "type": "Story",
+             "status": "Done", "status_category": "done", "created": "2026-01-01T00:00:00Z",
+             "updated": "2026-01-03T00:00:00Z", "closed": "2026-01-03T00:00:00Z"},
+            {"source": "jira", "key": "J-J2", "project": "J", "type": "Story",
+             "status": "Open", "status_category": "open", "created": "2026-01-02T00:00:00Z",
+             "updated": "2026-01-02T00:00:00Z", "closed": None},
+        ],
+        "ticket_comments": [],
+    }
+    github = {
+        "prs": [
+            {"source": "github", "repo": "o/r", "number": 10, "title": "J-D1",
+             "branch": "j-d1", "author": "alice", "created": "2025-12-02T00:00:00Z",
+             "merged_at": "2025-12-02T05:00:00Z", "state": "closed",
+             "additions": 10, "deletions": 0},
+            {"source": "github", "repo": "o/r", "number": 20, "title": "J-J1",
+             "branch": "j-j1", "author": "alice", "created": "2026-01-02T00:00:00Z",
+             "merged_at": "2026-01-02T12:00:00Z", "state": "closed",
+             "additions": 10, "deletions": 0},
+        ],
+        "pr_comments": [
+            {"source": "github", "repo": "o/r", "pr_number": 10, "kind": "review_comment",
+             "author": "bob", "created": "2025-12-02T01:00:00Z", "body": "nit: rename"},
+            {"source": "github", "repo": "o/r", "pr_number": 20, "kind": "review_comment",
+             "author": "bob", "created": "2026-01-02T01:00:00Z", "body": "must fix"},
+        ],
+    }
+    rep = _report(
+        tmp_path, months={"2025-12": ["J-D1"], "2026-01": ["J-J1", "J-J2"]},
+        github=github, jira=jira,
+    )
+    trend = rep["trend"]
+    assert len(trend) == 6
+    assert trend[0]["month"] == "2025-08" and trend[-1]["month"] == "2026-01"
+    assert rep["current"]["tickets"]["completion_rate"] == 0.5
+    text = "\n".join(rep["retro"])
+    assert "80%" in text
+    assert "blocker/major" in text
+    assert "merge PR" in text
+    assert "chưa phân loại" not in text
