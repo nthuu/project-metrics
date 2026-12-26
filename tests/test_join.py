@@ -12,6 +12,15 @@ def test_extract_from_various_texts():
     assert extract_ticket_keys(None, keys) == set()
 
 
+def test_extract_boundaries_and_non_string_inputs():
+    keys = ["PRO", "PROJ"]
+    assert extract_ticket_keys("PROJ-12abc", keys) == set()
+    assert extract_ticket_keys("PROJ-12", keys) == {"PROJ-12"}
+    assert extract_ticket_keys(pd.NA, keys) == set()
+    assert extract_ticket_keys(float("nan"), keys) == set()
+    assert extract_ticket_keys(123, keys) == set()
+
+
 def test_attach_merges_title_description_branch():
     prs = pd.DataFrame([{
         "title": "PROJ-12 fix", "description": "See ABC-7", "branch": "proj-3-work",

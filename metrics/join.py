@@ -5,11 +5,14 @@ import pandas as pd
 
 
 def extract_ticket_keys(text: str, project_keys: Iterable[str]) -> set[str]:
-    keys = sorted({k.strip().upper() for k in project_keys if k and k.strip()})
-    if not text or not keys:
+    if not isinstance(text, str) or not text:
+        return set()
+    keys = sorted({k.strip().upper() for k in project_keys if k and k.strip()},
+                  key=len, reverse=True)
+    if not keys:
         return set()
     pattern = re.compile(
-        r"(?<![A-Za-z0-9])(" + "|".join(re.escape(k) for k in keys) + r")-(\d+)",
+        r"(?<![A-Za-z0-9_])(" + "|".join(re.escape(k) for k in keys) + r")-(\d+)(?![A-Za-z0-9_])",
         re.IGNORECASE,
     )
     return {f"{m.group(1).upper()}-{m.group(2)}" for m in pattern.finditer(text)}
