@@ -1,0 +1,19 @@
+# Team config: each team lists its members (used for team size / optional author
+# filtering), the Azure/GitHub repos and Backlog/Jira projects it owns, and its
+# monthly ticket list lives at teams/<team>/tickets-YYYY-MM.csv (column: key).
+teams:
+  example-team:
+    members:
+      - name: alice
+        github: alice
+        azure: alice@example.com
+        backlog: alice
+        jira: alice@example.com
+    azure:
+      repos: [example-repo]
+    github:
+      repos: [example-org/example-repo]
+    backlog:
+      projects: [EX]
+    jira:
+      projects: [EXJ]
