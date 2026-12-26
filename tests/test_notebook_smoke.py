@@ -1,0 +1,25 @@
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_notebook_executes_on_fixtures(tmp_path):
+    env = os.environ | {
+        "TEAM": "team-a",
+        "MONTH": "2026-01",
+        "DATA_DIR": str(ROOT / "tests/fixtures/raw"),
+        "TEAMS_PATH": str(ROOT / "tests/fixtures/teams.yml"),
+        "TEAMS_DIR": str(ROOT / "tests/fixtures/teams"),
+    }
+    out = tmp_path / "out.ipynb"
+    r = subprocess.run(
+        [sys.executable, "-m", "jupyter", "nbconvert", "--to", "notebook",
+         "--execute", str(ROOT / "analysis.ipynb"),
+         "--output-dir", str(tmp_path), "--output", "out.ipynb"],
+        env=env, capture_output=True, text=True,
+    )
+    assert r.returncode == 0, r.stderr
+    assert out.exists()

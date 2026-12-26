@@ -1,0 +1,16 @@
+{
+  "tickets": [
+    {
+      "source": "jira", "key": "J-1", "project": "J", "title": "s",
+      "status": "Done", "status_category": "done", "type": "Story", "priority": "High",
+      "points": 3, "created": "2026-01-01T00:00:00Z", "updated": "2026-01-03T00:00:00Z",
+      "closed": "2026-01-03T00:00:00Z", "assignee": "Alice", "reporter": "Bob", "labels": []
+    }
+  ],
+  "ticket_comments": [
+    {
+      "source": "jira", "ticket_key": "J-1", "author": "alice",
+      "created": "2026-01-02T00:00:00Z", "body": "バグです"
+    }
+  ]
+}

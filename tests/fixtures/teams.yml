@@ -1,0 +1,14 @@
+teams:
+  team-a:
+    members:
+      - name: alice
+        github: alice
+        jira: alice
+    azure:
+      repos: []
+    github:
+      repos: [o/r]
+    backlog:
+      projects: []
+    jira:
+      projects: [J]

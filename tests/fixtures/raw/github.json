@@ -1,0 +1,19 @@
+{
+  "prs": [
+    {
+      "source": "github", "repo": "o/r", "number": 1,
+      "title": "J-1 fix", "description": "", "branch": "j-1",
+      "author": "alice", "state": "closed",
+      "created": "2026-01-02T00:00:00Z", "merged_at": "2026-01-03T00:00:00Z",
+      "closed_at": "2026-01-03T00:00:00Z", "reviewers": ["bob"],
+      "files_changed": 2, "additions": 40, "deletions": 10, "commits_count": 1
+    }
+  ],
+  "pr_comments": [
+    {
+      "source": "github", "repo": "o/r", "pr_number": 1, "kind": "review_comment",
+      "author": "bob", "created": "2026-01-02T01:00:00Z",
+      "file_path": "a.py", "body": "must fix this"
+    }
+  ]
+}
