@@ -56,3 +56,15 @@ def test_mixed_timestamp_formats_across_sources(tmp_path):
     data = load_all(tmp_path)
     assert data["prs"]["created"].notna().all() and len(data["prs"]) == 2
     assert data["tickets"]["created"].notna().all() and len(data["tickets"]) == 2
+
+
+def test_write_csv_safe_neutralizes_formula(tmp_path):
+    from metrics.normalize import write_csv_safe
+
+    df = pd.DataFrame({"body": ["=cmd()", "+1", "-x", "@y", "\tx", "normal", 3]})
+    p = tmp_path / "out.csv"
+    write_csv_safe(df, p)
+    vals = pd.read_csv(p, dtype=str)["body"].tolist()
+    assert vals[0] == "'=cmd()" and vals[1] == "'+1" and vals[2] == "'-x"
+    assert vals[3] == "'@y" and vals[4] == "'\tx"
+    assert vals[5] == "normal" and vals[6] == "3"

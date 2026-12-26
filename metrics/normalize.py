@@ -26,6 +26,20 @@ DATE_COLUMNS = {
 }
 
 
+CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def write_csv_safe(df: pd.DataFrame, path) -> None:
+    """Write CSV with spreadsheet-formula prefixes neutralized (CWE-1236)."""
+    out = df.copy()
+    for col in out.columns:
+        if out[col].dtype == object:
+            out[col] = out[col].map(
+                lambda v: "'" + v if isinstance(v, str) and v[:1] in CSV_FORMULA_PREFIXES else v
+            )
+    out.to_csv(path, index=False)
+
+
 def _read_source(path: Path, key: str) -> list[dict]:
     if not path.exists():
         return []
