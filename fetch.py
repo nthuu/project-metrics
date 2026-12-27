@@ -449,7 +449,8 @@ def fetch_backlog(projects, keys, since: dt.date, until: dt.date, space: str, ap
         try:
             add_issue(request_json(http, f"{base}/issues/{key}", params={"apiKey": api_key}))
         except requests.HTTPError as exc:
-            log.warning("backlog: issue %s skipped: %s", key, exc)
+            log.warning("backlog: issue %s skipped: HTTP %s", key,
+                        getattr(getattr(exc, "response", None), "status_code", None))
             continue
 
     log.info("backlog: fetching comments for %d ticket(s)", len(seen))
@@ -514,7 +515,8 @@ def fetch_jira(projects, keys, since: dt.date, until: dt.date, base_url: str, em
         try:
             add_issue(request_json(http, f"{base}/rest/api/3/issue/{key}", headers=headers))
         except requests.HTTPError as exc:
-            log.warning("jira: issue %s skipped: %s", key, exc)
+            log.warning("jira: issue %s skipped: HTTP %s", key,
+                        getattr(getattr(exc, "response", None), "status_code", None))
             continue
 
     log.info("jira: fetching comments for %d ticket(s)", len(seen))
