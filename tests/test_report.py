@@ -314,3 +314,21 @@ def test_report_repeated_comments(tmp_path):
     assert item["count"] == 3
     assert item["pr_count"] == 2 and item["ticket_count"] == 1
     assert item["body"].casefold() == "must fix"
+
+
+def test_report_azure_repo_identity_scoped_by_project(tmp_path):
+    def pr(repo, number):
+        return {"source": "azure", "repo": repo, "number": number, "title": "t",
+                "branch": "b", "author": "alice", "state": "open",
+                "created": "2026-01-02T00:00:00Z"}
+
+    azure = {
+        "prs": [pr("projA/r1", 1), pr("projB/r1", 1), pr("r1", 2)],
+        "pr_comments": [],
+    }
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    pinned = _report(tmp_path / "a", azure_repos=("projA/r1",), azure=azure)
+    assert pinned["current"]["pr"]["opened"] == 1
+    bare = _report(tmp_path / "b", azure_repos=("r1",), azure=azure)
+    assert bare["current"]["pr"]["opened"] == 3

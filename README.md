@@ -16,11 +16,11 @@ python -m venv .venv
 
 ## Cấu hình
 
-1. Copy `.env.example` thành `.env` và điền token:
+1. Khai báo token: ưu tiên lấy từ biến môi trường của máy; biến nào thiếu hoặc rỗng mới lấy từ `.env` (copy `.env.example` thành `.env` rồi điền):
 
 | Biến | Ý nghĩa |
 |---|---|
-| `AZURE_ORG`, `AZURE_PROJECT`, `AZURE_PAT` | Tổ chức, project (nhiều project thì phân tách bằng dấu phẩy, vd `projA,projB`; repo không có trong project bị bỏ qua) và Personal Access Token (đọc repo) |
+| `AZURE_ORG`, `AZURE_PROJECT`, `AZURE_PAT` | Tổ chức, project (nhiều project thì phân tách bằng dấu phẩy, vd `projA,projB`; repo không có trong project bị bỏ qua) và Personal Access Token (đọc repo). Repo Azure trong `teams.yml` ghi `project/repo` để chọn đúng project; ghi tên trần `repo` thì tìm ở mọi project và định danh thành `<project>/<repo>` |
 | `GITHUB_TOKEN` | Token đọc repo trên github.com |
 | `BACKLOG_SPACE`, `BACKLOG_API_KEY` | Space và API key của Backlog |
 | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN` | Jira Cloud (vd `https://your-domain.atlassian.net`) |

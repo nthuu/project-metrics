@@ -379,3 +379,59 @@ def test_fetch_azure_multiple_projects_skips_missing_repo():
     assert [p["number"] for p in out["prs"]] == [12]
     assert any("/projA/" in u for u in seen_urls)
     assert any("/projB/" in u for u in seen_urls)
+
+
+def _azure_pr_raw(number, title):
+    return {
+        "pullRequestId": number, "title": title, "description": "d",
+        "sourceRefName": "refs/heads/b", "createdBy": {"uniqueName": "alice@x"},
+        "status": "completed", "creationDate": "2026-01-02T00:00:00Z",
+        "closedDate": "2026-01-03T00:00:00Z", "reviewers": [],
+    }
+
+
+def test_fetch_azure_scopes_identity_by_project():
+    import datetime as dt
+
+    def handler(url, headers, params):
+        if "/projA/" in url and url.endswith("/pullrequests"):
+            return _HttpResp(200, {"value": [_azure_pr_raw(12, "from-A")]})
+        if "/projB/" in url and url.endswith("/pullrequests"):
+            return _HttpResp(200, {"value": [_azure_pr_raw(12, "from-B")]})
+        if url.endswith("/threads"):
+            proj = "projA" if "/projA/" in url else "projB"
+            return _HttpResp(200, {"value": [{"comments": [{
+                "author": {"uniqueName": "bob@x"}, "content": f"note-{proj}",
+                "publishedDate": "2026-01-02T01:00:00Z",
+            }]}]})
+        return _HttpResp(200, {})
+
+    out = fetch.fetch_azure(
+        ["r1"], dt.date(2026, 1, 1), dt.date(2026, 1, 31),
+        "org", ["projA", "projB"], "pat", http=_Http(handler),
+    )
+    assert sorted((p["repo"], p["title"]) for p in out["prs"]) == [
+        ("projA/r1", "from-A"), ("projB/r1", "from-B"),
+    ]
+    assert sorted((c["repo"], c["body"]) for c in out["pr_comments"]) == [
+        ("projA/r1", "note-projA"), ("projB/r1", "note-projB"),
+    ]
+
+
+def test_fetch_azure_pinned_project_repo_queries_only_that_project():
+    import datetime as dt
+
+    seen_urls = []
+
+    def handler(url, headers, params):
+        seen_urls.append(url)
+        if url.endswith("/pullrequests"):
+            return _HttpResp(200, {"value": [_azure_pr_raw(1, "t")]})
+        return _HttpResp(200, {"value": []})
+
+    out = fetch.fetch_azure(
+        ["projB/r1"], dt.date(2026, 1, 1), dt.date(2026, 1, 31),
+        "org", ["projA", "projB"], "pat", http=_Http(handler),
+    )
+    assert [p["repo"] for p in out["prs"]] == ["projB/r1"]
+    assert all("/projB/" in u for u in seen_urls)

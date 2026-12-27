@@ -22,6 +22,17 @@ PROCESSED_FILES = {
 }
 
 
+def _matches_azure_repo(series: pd.Series, selectors) -> pd.Series:
+    """Azure repo identity is `project/repo`. A bare selector (`repo`) matches any
+    project's repo of that name; a pinned selector (`project/repo`) matches exactly."""
+    sel = set(selectors)
+    hit = series.isin(sel)
+    bare = {s for s in sel if "/" not in s}
+    if bare:
+        hit = hit | series.str.rsplit("/", n=1).str[-1].isin(bare)
+    return hit
+
+
 def _exclude_ticket_types(tickets: pd.DataFrame) -> pd.DataFrame:
     if tickets.empty or "type" not in tickets:
         return tickets
@@ -308,13 +319,14 @@ def build_team_report(
     data = load_all(data_dir)
     prs = data["prs"]
     pr_mask = (
-        ((prs["source"] == "azure") & prs["repo"].isin(azure_repos))
+        ((prs["source"] == "azure") & _matches_azure_repo(prs["repo"], azure_repos))
         | ((prs["source"] == "github") & prs["repo"].isin(github_repos))
     )
     prs = prs[pr_mask].copy()
     pr_comments = data["pr_comments"]
     pr_comments = pr_comments[
-        ((pr_comments["source"] == "azure") & pr_comments["repo"].isin(azure_repos))
+        ((pr_comments["source"] == "azure")
+         & _matches_azure_repo(pr_comments["repo"], azure_repos))
         | ((pr_comments["source"] == "github") & pr_comments["repo"].isin(github_repos))
     ].copy()
 

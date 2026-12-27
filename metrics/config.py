@@ -1,8 +1,36 @@
 import csv
 import datetime as dt
+import os
 from pathlib import Path
 
 import yaml
+from dotenv import dotenv_values
+
+ENV_KEYS = [
+    "AZURE_ORG", "AZURE_PROJECT", "AZURE_PAT",
+    "GITHUB_TOKEN",
+    "BACKLOG_SPACE", "BACKLOG_API_KEY",
+    "JIRA_BASE_URL", "JIRA_EMAIL", "JIRA_API_TOKEN", "JIRA_STORY_POINTS_FIELD",
+]
+
+
+def resolve_env(environ=None, dotenv_path=".env") -> dict[str, str]:
+    """Machine environment wins; missing or empty values fall back to .env."""
+    machine = os.environ if environ is None else environ
+    file_vals = {}
+    if Path(dotenv_path).exists():
+        try:
+            file_vals = dotenv_values(dotenv_path) or {}
+        except OSError:
+            file_vals = {}
+    out = {}
+    for key in ENV_KEYS:
+        value = machine.get(key)
+        if value is None or value == "":
+            value = file_vals.get(key)
+        if value is not None:
+            out[key] = value
+    return out
 
 SOURCE_KEYS = {
     "azure": ("repos", "azure_repos"),

@@ -83,3 +83,25 @@ def test_ticket_keys_by_month_missing_file_is_empty(tmp_path):
 def test_month_math():
     assert previous_month("2026-01") == "2025-12"
     assert months_window("2026-02", 3) == ["2025-12", "2026-01", "2026-02"]
+
+
+def test_resolve_env_prefers_machine_env_then_dotenv(tmp_path):
+    from metrics.config import resolve_env
+
+    dotenv = tmp_path / ".env"
+    dotenv.write_text(
+        "GITHUB_TOKEN=file-token\n"
+        "AZURE_PAT=file-pat\n"
+        "BACKLOG_API_KEY=file-key\n"
+        "JIRA_BASE_URL=https://jira.example\n",
+        encoding="utf-8",
+    )
+    env = resolve_env(
+        environ={"GITHUB_TOKEN": "machine-token", "AZURE_PAT": ""},
+        dotenv_path=dotenv,
+    )
+    assert env["GITHUB_TOKEN"] == "machine-token"   # machine env wins
+    assert env["AZURE_PAT"] == "file-pat"           # empty machine value -> .env
+    assert env["BACKLOG_API_KEY"] == "file-key"     # missing -> .env
+    assert env["JIRA_BASE_URL"] == "https://jira.example"
+    assert "AZURE_ORG" not in env

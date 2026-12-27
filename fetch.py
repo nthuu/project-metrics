@@ -2,14 +2,14 @@ import argparse
 import base64
 import datetime as dt
 import json
-import os
 import time
 from pathlib import Path
 
 import requests
-from dotenv import load_dotenv
 
-from metrics.config import load_teams, months_between, ticket_keys_by_month, unique_sources
+from metrics.config import (
+    load_teams, months_between, resolve_env, ticket_keys_by_month, unique_sources,
+)
 
 # ponytail: REST direct, no SDKs; pagination loops are sequential (fine for a 1-year report)
 
@@ -290,51 +290,58 @@ def fetch_azure(repos, since: dt.date, until: dt.date, org: str,
     if isinstance(projects, str):
         projects = _split_env(projects)
     prs, comments = [], []
-    for project in projects:
-        for repo in repos:
-            base = f"https://dev.azure.com/{org}/{project}/_apis/git/repositories/{repo}"
-            list_params = {"api-version": "7.1", "searchCriteria.status": "all",
-                           "$top": 100, "$skip": 0}
-            try:
-                payload = request_json(
-                    http, f"{base}/pullrequests", headers=headers, params=list_params,
-                )
-            except requests.HTTPError as exc:
-                resp = getattr(exc, "response", None)
-                if resp is not None and resp.status_code == 404:
+    targets = []
+    for spec in repos:
+        if "/" in spec:
+            project, repo = spec.split("/", 1)
+            targets.append((project, repo))
+        else:
+            targets.extend((project, spec) for project in projects)
+    for project, repo in targets:
+        identity = f"{project}/{repo}"
+        base = f"https://dev.azure.com/{org}/{project}/_apis/git/repositories/{repo}"
+        list_params = {"api-version": "7.1", "searchCriteria.status": "all",
+                       "$top": 100, "$skip": 0}
+        try:
+            payload = request_json(
+                http, f"{base}/pullrequests", headers=headers, params=list_params,
+            )
+        except requests.HTTPError as exc:
+            resp = getattr(exc, "response", None)
+            if resp is not None and resp.status_code == 404:
+                continue
+            raise
+        while True:
+            batch = payload.get("value") or []
+            for raw in batch:
+                mapped = map_azure_pr(raw, identity)
+                closed = _parse_ts(mapped["closed_at"])
+                if mapped["state"] != "open" and closed and closed < cutoff:
                     continue
-                raise
-            while True:
-                batch = payload.get("value") or []
-                for raw in batch:
-                    mapped = map_azure_pr(raw, repo)
-                    closed = _parse_ts(mapped["closed_at"])
-                    if mapped["state"] != "open" and closed and closed < cutoff:
-                        continue
-                    if not before_end(mapped["created"], end_excl):
-                        continue
-                    prs.append(mapped)
-                    pid = mapped["number"]
-                    threads = request_json(
-                        http, f"{base}/pullrequests/{pid}/threads", headers=headers,
-                        params={"api-version": "7.1"},
-                    ).get("value") or []
-                    for thread in threads:
-                        file_path = (thread.get("threadContext") or {}).get("filePath")
-                        for c in thread.get("comments") or []:
-                            if not (c.get("content") or "").strip():
-                                continue
-                            if not before_end(c.get("publishedDate"), end_excl):
-                                continue
-                            comments.append(map_azure_comment(
-                                {**c, "file_path": file_path}, repo, pid,
-                            ))
-                if len(batch) < 100:
-                    break
-                list_params["$skip"] += 100
-                payload = request_json(
-                    http, f"{base}/pullrequests", headers=headers, params=list_params,
-                )
+                if not before_end(mapped["created"], end_excl):
+                    continue
+                prs.append(mapped)
+                pid = mapped["number"]
+                threads = request_json(
+                    http, f"{base}/pullrequests/{pid}/threads", headers=headers,
+                    params={"api-version": "7.1"},
+                ).get("value") or []
+                for thread in threads:
+                    file_path = (thread.get("threadContext") or {}).get("filePath")
+                    for c in thread.get("comments") or []:
+                        if not (c.get("content") or "").strip():
+                            continue
+                        if not before_end(c.get("publishedDate"), end_excl):
+                            continue
+                        comments.append(map_azure_comment(
+                            {**c, "file_path": file_path}, identity, pid,
+                        ))
+            if len(batch) < 100:
+                break
+            list_params["$skip"] += 100
+            payload = request_json(
+                http, f"{base}/pullrequests", headers=headers, params=list_params,
+            )
     return {"prs": prs, "pr_comments": comments}
 
 
@@ -454,7 +461,6 @@ def fetch_jira(projects, keys, since: dt.date, until: dt.date, base_url: str, em
 
 
 def main(argv=None):
-    load_dotenv()
     today = dt.date.today()
     parser = argparse.ArgumentParser(description="Fetch PRs and tickets into data/raw/*.json")
     parser.add_argument("--from", dest="from_date", type=dt.date.fromisoformat,
@@ -475,7 +481,7 @@ def main(argv=None):
             ticket_keys |= keys
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
-    env = os.environ
+    env = resolve_env()
 
     fetchers = {
         "azure": lambda: fetch_azure(
