@@ -117,6 +117,17 @@ EN = {
     "empty": "No data yet",
     "filter.placeholder": "Filter table...",
     "filter.aria": "Filter table",
+    "filter.clear": "Clear filter",
+    "filter.empty": "No matching rows",
+    "filter.region": "Scrollable table",
+    "detail.tickets_caption": "Ticket details",
+    "detail.pr_caption": "PR details",
+    "chart.comments.aria": "Comment label distribution: {data}",
+    "chart.difficulty.aria": "Ticket difficulty distribution: {data}",
+    "chart.trend.bm.aria": "Monthly blocker/major comment share: {data}",
+    "chart.trend.merge.aria": "Monthly median PR merge time in hours: {data}",
+    "chart.scroll.aria": "Scrollable chart",
+    "chart.hint": "Scroll sideways to see the full chart",
 }
 
 RETRO_EN = {
@@ -159,6 +170,12 @@ def _is_missing(v) -> bool:
         return False
 
 
+def _pct(v) -> str:
+    if _is_missing(v):
+        return DASH
+    return f"{_fmt(float(v) * 100, 1)}%"
+
+
 def _fmt(v, digits: int = 2) -> str:
     if _is_missing(v):
         return DASH
@@ -198,7 +215,7 @@ def _label(v) -> str:
 
 
 def _table(headers: list, rows: list[list], css_class: str = "") -> str:
-    head = "".join(f"<th>{_label(h)}</th>" for h in headers)
+    head = "".join(f'<th scope="col">{_label(h)}</th>' for h in headers)
     if not rows:
         body = (
             f'<tr><td colspan="{len(headers)}" class="empty">'
@@ -213,12 +230,30 @@ def _table(headers: list, rows: list[list], css_class: str = "") -> str:
     return f"<table{cls}><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
 
 
-def _filtered_table(headers: list, rows: list[list]) -> str:
+def _filtered_table(headers: list, rows: list[list], caption: tuple[str, str]) -> str:
+    table = _table(headers, rows, "filter-table")
+    table = table.replace(
+        '<table class="filter-table">',
+        '<table class="filter-table">'
+        f'<caption class="sr-only">{_t(caption[0], caption[1])}</caption>',
+        1,
+    )
+    empty = (
+        f'<tr class="filter-empty" hidden><td colspan="{len(headers)}" class="empty">'
+        f'{_t("filter.empty", "Không có dòng khớp")}</td></tr>'
+    )
+    table = table.replace("</tbody>", empty + "</tbody>", 1)
     return (
+        '<div class="filter-bar">'
         '<input class="table-filter" type="search" placeholder="Lọc bảng..." '
         'aria-label="Lọc bảng" data-i18n-placeholder="filter.placeholder" '
         'data-i18n-aria="filter.aria">'
-        + _table(headers, rows, "filter-table")
+        '<button type="button" class="filter-clear" aria-label="Xoá lọc" '
+        'data-i18n-aria="filter.clear" hidden>×</button>'
+        '</div>'
+        '<div class="table-scroll" tabindex="0" role="region" '
+        'aria-label="Bảng dữ liệu có thể cuộn ngang" data-i18n-aria="filter.region">'
+        f"{table}</div>"
     )
 
 
@@ -226,8 +261,31 @@ def _ledger(rows: list[list]) -> str:
     return _table([("col.metric", "Chỉ số"), ("col.value", "Giá trị")], rows, "ledger")
 
 
+def _chart_aria_attrs(aria, data_summary: str) -> str:
+    if not aria:
+        return ""
+    key, vi_tpl = aria
+    vals = _esc(json.dumps({"data": data_summary}, ensure_ascii=False))
+    return (
+        f' aria-label="{_esc(vi_tpl.replace("{data}", data_summary))}"'
+        f' data-i18n-aria="{_esc(key)}" data-vals="{vals}"'
+    )
+
+
+def _chart_block(inner: str, width: int, height: int, aria, data_summary: str) -> str:
+    svg_attrs = _chart_aria_attrs(aria, data_summary)
+    return (
+        f'<p class="chart-hint">{_t("chart.hint", "Kéo ngang để xem đủ biểu đồ")}</p>'
+        '<div class="chart-scroll" tabindex="0" role="region" '
+        'aria-label="Biểu đồ có thể cuộn ngang" data-i18n-aria="chart.scroll.aria">'
+        f'<svg viewBox="0 0 {width} {height}" width="{width}" '
+        f'height="{height}" role="img"{svg_attrs} class="chart">{inner}</svg></div>'
+    )
+
+
 def _svg_bar(items: dict[str, float], highlight: set[str] | None = None,
-             label_w: int = 150, bar_h: int = 18, gap: int = 11, width: int = 720) -> str:
+             label_w: int = 150, bar_h: int = 18, gap: int = 11, width: int = 720,
+             aria=None) -> str:
     highlight = highlight or set()
     row_h = bar_h + gap
     height = len(items) * row_h + gap
@@ -250,22 +308,26 @@ def _svg_bar(items: dict[str, float], highlight: set[str] | None = None,
             f'<text x="{label_w + w + 8:.1f}" y="{y + bar_h * 0.78}" '
             f'class="svg-value">{_esc(_fmt(value))}</text>'
         )
-    return (
-        f'<div class="chart-scroll"><svg viewBox="0 0 {width} {height}" width="{width}" '
-        f'height="{height}" role="img" class="chart">{"".join(parts)}</svg></div>'
-    )
+    data_summary = ", ".join(f"{k} {_fmt(v)}" for k, v in items.items())
+    return _chart_block("".join(parts), width, height, aria, data_summary)
 
 
-def _svg_line(months: list[str], values: list, width: int = 720, height: int = 230) -> str:
+def _svg_line(months: list[str], values: list, width: int = 720, height: int = 230,
+              aria=None, percent: bool = False) -> str:
     if not months:
         return f'<p class="empty">{_t("empty", "Chưa có dữ liệu")}</p>'
     left, right, top, bottom = 48, 18, 16, 30
     plot_w = width - left - right
     plot_h = height - top - bottom
     nums = [float(v) if v is not None and not _is_missing(v) else None for v in values]
+    if percent:
+        nums = [v * 100 if v is not None else None for v in nums]
     known = [v for v in nums if v is not None]
     max_val = max(known) if known and max(known) > 0 else 1.0
     n = len(months)
+
+    def fmt(v) -> str:
+        return f"{_fmt(v)}{'%' if percent else ''}"
 
     def x_at(i: int) -> float:
         return left + (plot_w * i / (n - 1) if n > 1 else plot_w / 2)
@@ -281,7 +343,7 @@ def _svg_line(months: list[str], values: list, width: int = 720, height: int = 2
         )
         parts.append(
             f'<text x="{left - 8}" y="{y + 4:.1f}" text-anchor="end" '
-            f'class="svg-label">{_esc(_fmt(max_val * frac))}</text>'
+            f'class="svg-label">{_esc(fmt(max_val * frac))}</text>'
         )
     segments, current = [], []
     for i, v in enumerate(nums):
@@ -300,7 +362,7 @@ def _svg_line(months: list[str], values: list, width: int = 720, height: int = 2
         if v is not None:
             parts.append(
                 f'<circle cx="{x_at(i):.1f}" cy="{y_at(v):.1f}" r="4" class="dot">'
-                f"<title>{_esc(months[i])}: {_esc(_fmt(v))}</title></circle>"
+                f"<title>{_esc(months[i])}: {_esc(fmt(v))}</title></circle>"
             )
     last = [(i, v) for i, v in enumerate(nums) if v is not None]
     if last:
@@ -308,7 +370,7 @@ def _svg_line(months: list[str], values: list, width: int = 720, height: int = 2
         ly = y_at(v) - 10 if y_at(v) - 10 > top + 4 else y_at(v) + 18
         parts.append(
             f'<text x="{x_at(i) + 6:.1f}" y="{ly:.1f}" text-anchor="end" '
-            f'class="svg-value">{_esc(_fmt(v))}</text>'
+            f'class="svg-value">{_esc(fmt(v))}</text>'
         )
     step = max(1, n // 6)
     for i, m in enumerate(months):
@@ -317,10 +379,10 @@ def _svg_line(months: list[str], values: list, width: int = 720, height: int = 2
                 f'<text x="{x_at(i):.1f}" y="{height - 8}" text-anchor="middle" '
                 f'class="svg-label">{_esc(m)}</text>'
             )
-    return (
-        f'<div class="chart-scroll"><svg viewBox="0 0 {width} {height}" width="{width}" '
-        f'height="{height}" role="img" class="chart">{"".join(parts)}</svg></div>'
+    data_summary = ", ".join(
+        f"{m} {fmt(v) if v is not None else DASH}" for m, v in zip(months, nums)
     )
+    return _chart_block("".join(parts), width, height, aria, data_summary)
 
 
 def _frame_rows(df, columns: list[str]) -> list[list]:
@@ -376,9 +438,11 @@ def _render_html(report: dict) -> str:
     counts = com.get("counts") or {label: 0 for label in LABELS}
     comment_chart = _svg_bar(
         {label: counts.get(label, 0) for label in LABELS}, highlight=SEVERE,
+        aria=("chart.comments.aria", "Phân bố nhãn comment: {data}"),
     )
     difficulty_chart = _svg_bar(
         {k: (tic.get("difficulty_counts") or {}).get(k, 0) for k in ("low", "medium", "high")},
+        aria=("chart.difficulty.aria", "Phân bố độ khó ticket: {data}"),
     )
 
     if examples:
@@ -464,8 +528,8 @@ def _render_html(report: dict) -> str:
     vi_created = f"Lập ngày {generated}"
     vi_hero = f"{_fmt(closed_in)}/{_fmt(in_list)} ticket trong danh sách tháng đã đóng"
     vi_comments = (
-        f"Tỷ lệ blocker/major là {_fmt(com.get('blocker_major_ratio'))}; "
-        f"chưa phân loại {_fmt(com.get('unclassified_ratio'))} "
+        f"Tỷ lệ blocker/major là {_pct(com.get('blocker_major_ratio'))}; "
+        f"chưa phân loại {_pct(com.get('unclassified_ratio'))} "
         f"trên tổng {_fmt(com.get('total', 0))} comment."
     )
     vi_thresholds = (
@@ -481,15 +545,18 @@ def _render_html(report: dict) -> str:
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Biên bản retro: {_esc(team)}, tháng {_esc(month)}</title>
 <style>
+/* Báo cáo retro — phiếu QC / sổ tay kỹ sư.
+ * Palette OKLCH: giấy xanh xám, mực xanh đen, đỏ bút chì (alert), xanh dương (link/chart).
+ * Tự chứa hoàn toàn: không CDN, font hệ thống, SVG inline. */
 :root {{
   color-scheme: light;
-  --paper: #e7eae3;
-  --sheet: #f6f7f2;
-  --ink: #17232a;
-  --ink-soft: #56666e;
-  --rule: #b8c1bc;
-  --red: #b9382a;
-  --blue: #1f5d87;
+  --paper: oklch(93.3% 0.010 125.7);
+  --sheet: oklch(97.4% 0.007 115.7);
+  --ink: oklch(24.8% 0.021 234.4);
+  --ink-soft: oklch(50.0% 0.023 229.5);
+  --rule: oklch(61.5% 0.012 162.0);
+  --red: oklch(53.0% 0.168 29.8);
+  --blue: oklch(46.0% 0.092 242.6);
   --serif: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Georgia,
            "Yu Mincho", "Hiragino Mincho ProN", "Noto Serif JP", serif;
   --sans: "Segoe UI", "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP",
@@ -498,23 +565,35 @@ def _render_html(report: dict) -> str:
 @media (prefers-color-scheme: dark) {{
   :root {{
     color-scheme: dark;
-    --paper: #0d1418;
-    --sheet: #152027;
-    --ink: #e6ede9;
-    --ink-soft: #93a3a8;
-    --rule: #2d3d45;
-    --red: #e2685a;
-    --blue: #66a9d6;
+    --paper: oklch(18.6% 0.013 233.5);
+    --sheet: oklch(23.6% 0.021 236.7);
+    --ink: oklch(94.0% 0.009 161.3);
+    --ink-soft: oklch(70.4% 0.020 218.5);
+    --rule: oklch(52.8% 0.025 230.0);
+    --red: oklch(66.3% 0.155 28.6);
+    --blue: oklch(70.8% 0.095 239.4);
   }}
 }}
 * {{ box-sizing: border-box; }}
-html {{ background: var(--paper); }}
+html {{ background: var(--paper); overflow-x: clip; }}
 body {{
   margin: 0;
+  overflow-x: clip;
   color: var(--ink);
   font-family: var(--sans);
   font-size: 15px;
   line-height: 1.55;
+}}
+.sr-only {{
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
 }}
 a {{ color: var(--blue); }}
 a:focus-visible, input:focus-visible, th:focus-visible, button:focus-visible {{
@@ -569,6 +648,12 @@ a:focus-visible, input:focus-visible, th:focus-visible, button:focus-visible {{
   border: 1px solid var(--rule);
   cursor: pointer;
 }}
+.lang-btn:hover {{
+  color: var(--ink);
+  background: var(--paper);
+}}
+.lang-btn:active {{ background: var(--rule); color: var(--ink); }}
+.lang-btn:disabled {{ opacity: .55; cursor: not-allowed; }}
 .lang-btn + .lang-btn {{ border-left: 0; }}
 .lang-btn[aria-pressed="true"] {{
   color: var(--ink);
@@ -589,6 +674,8 @@ h1 {{
   line-height: 1.02;
   letter-spacing: -0.015em;
   margin: 0 0 10px;
+  overflow-wrap: anywhere;
+  min-width: 0;
 }}
 .standfirst {{
   max-width: 58ch;
@@ -618,6 +705,8 @@ h1 {{
   line-height: .95;
   letter-spacing: -0.02em;
   font-variant-numeric: lining-nums tabular-nums;
+  overflow-wrap: anywhere;
+  min-width: 0;
 }}
 .hero-detail {{
   margin: 0;
@@ -704,6 +793,10 @@ h1 {{
   border-left-color: var(--blue);
   color: var(--blue);
 }}
+.rail nav a:active {{
+  border-left-color: var(--ink);
+  color: var(--ink);
+}}
 main section {{
   border-top: 2px solid var(--ink);
   padding: 22px 0 30px;
@@ -719,12 +812,16 @@ h2 {{
   line-height: 1.15;
   letter-spacing: -0.01em;
   margin: 0 0 14px;
+  overflow-wrap: anywhere;
+  min-width: 0;
 }}
 h3 {{
   font-family: var(--serif);
   font-weight: 600;
   font-size: 1.02rem;
   margin: 24px 0 8px;
+  overflow-wrap: anywhere;
+  min-width: 0;
 }}
 .meta, .note {{
   color: var(--ink-soft);
@@ -756,6 +853,29 @@ th {{
 table.filter-table th {{
   cursor: pointer;
   user-select: none;
+  white-space: nowrap;
+}}
+table.filter-table th:hover {{
+  color: var(--ink);
+  border-bottom-color: var(--blue);
+}}
+table.filter-table th::after {{
+  content: "↕";
+  display: inline-block;
+  margin-left: 5px;
+  font-size: 10px;
+  color: var(--ink-soft);
+  opacity: .55;
+}}
+table.filter-table th[aria-sort="ascending"]::after {{
+  content: "↑";
+  color: var(--blue);
+  opacity: 1;
+}}
+table.filter-table th[aria-sort="descending"]::after {{
+  content: "↓";
+  color: var(--blue);
+  opacity: 1;
 }}
 td:last-child, th:last-child {{
   padding-right: 0;
@@ -767,7 +887,7 @@ td.empty {{
 .table-filter {{
   width: min(260px, 100%);
   padding: 6px 2px;
-  margin: 2px 0 6px;
+  margin: 0;
   border: 0;
   border-bottom: 1.5px solid var(--ink-soft);
   border-radius: 0;
@@ -776,21 +896,67 @@ td.empty {{
   font: inherit;
   font-size: 13px;
 }}
+.table-filter:hover {{ border-bottom-color: var(--ink); }}
+.table-filter:disabled {{ opacity: .55; cursor: not-allowed; }}
 .table-filter::placeholder {{
   color: var(--ink-soft);
   font-style: italic;
+}}
+.filter-bar {{
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0 6px;
+}}
+.filter-bar .table-filter {{ margin: 0; }}
+.filter-clear {{
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--rule);
+  background: transparent;
+  color: var(--ink-soft);
+  font: inherit;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}}
+.filter-clear:hover {{ color: var(--ink); border-color: var(--ink-soft); }}
+.filter-clear:active {{ background: var(--paper); }}
+.filter-clear:disabled {{ opacity: .55; cursor: not-allowed; }}
+.filter-clear[hidden] {{ display: none; }}
+.table-scroll {{
+  max-width: 100%;
+  overflow-x: visible;
+}}
+.table-scroll:focus-visible, .chart-scroll:focus-visible {{
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}}
+.filter-empty td {{ font-style: italic; color: var(--ink-soft); }}
+.chart-hint {{
+  display: none;
+  margin: 6px 0 0;
+  font-family: var(--serif);
+  font-style: italic;
+  font-size: 12px;
+  color: var(--ink-soft);
 }}
 .chart-scroll {{
   max-width: 100%;
   overflow-x: auto;
   margin: 10px 0 8px;
+  scrollbar-width: thin;
 }}
 .chart {{
   max-width: 100%;
   height: auto;
   display: block;
   width: 100%;
-  min-width: 560px;
+  min-width: 600px;
   margin: 0;
 }}
 table.ledger {{
@@ -816,8 +982,8 @@ table.filter-table thead th {{
 .chart .dot {{ fill: var(--sheet); stroke: var(--blue); stroke-width: 2.5; }}
 .chart .axis {{ stroke: var(--ink-soft); stroke-width: 1.5; }}
 .chart .grid-line {{ stroke: var(--rule); stroke-width: 1; }}
-.chart .svg-label {{ fill: var(--ink-soft); font-size: 11px; font-family: var(--sans); }}
-.chart .svg-value {{ fill: var(--ink); font-size: 11px; font-family: var(--sans); }}
+.chart .svg-label {{ fill: var(--ink-soft); font-size: 12px; font-family: var(--sans); }}
+.chart .svg-value {{ fill: var(--ink); font-size: 12px; font-family: var(--sans); }}
 .chart-fig {{ margin: 12px 0 6px; }}
 .chart-fig figcaption {{
   font-family: var(--serif);
@@ -937,6 +1103,22 @@ figcaption + .chart {{ margin-top: 4px; }}
   .split {{ grid-template-columns: minmax(0, 1fr); gap: 8px; }}
   .quote {{ grid-template-columns: 1fr; gap: 4px; }}
   .repeat {{ grid-template-columns: 44px minmax(0, 1fr); gap: 10px; }}
+  .lang-btn {{
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 14px;
+    font-size: 13px;
+  }}
+  .rail nav a {{ padding: 12px 0; }}
+  .table-filter {{ min-height: 44px; padding: 11px 2px; font-size: 14px; }}
+  .filter-clear {{ min-width: 44px; min-height: 44px; }}
+  .table-scroll {{ overflow-x: auto; }}
+  .table-scroll .filter-table {{ min-width: 660px; }}
+  .filter-table th {{ padding-top: 12px; padding-bottom: 12px; }}
+}}
+@media (max-width: 600px) {{
+  .chart-hint {{ display: block; }}
 }}
 @media (prefers-reduced-motion: reduce) {{
   * {{ scroll-behavior: auto; }}
@@ -960,14 +1142,14 @@ figcaption + .chart {{ margin-top: 4px; }}
     <div class="hero">
       <div>
         <p class="hero-cap">{_t("hero.cap", "Tỷ lệ hoàn thành ticket trong tháng")}</p>
-        <p class="hero-number">{_esc(_fmt(completion))}</p>
+        <p class="hero-number">{_esc(_pct(completion))}</p>
         <p class="hero-detail">{_t("hero.detail", vi_hero, closed=_fmt(closed_in), total=_fmt(in_list))}</p>
       </div>
       <dl class="hero-signals">
         <div><dt>{_t("sig.closed", "Ticket đóng mỗi thành viên")}</dt><dd>{_esc(_fmt(tic.get("closed_per_member")))}</dd></div>
         <div><dt>{_t("sig.merged", "PR merge mỗi thành viên")}</dt><dd>{_esc(_fmt(pr.get("merged_per_member")))}</dd></div>
-        <div><dt>{_t("sig.blocker", "Tỷ lệ comment blocker/major")}</dt><dd>{_esc(_fmt(com.get("blocker_major_ratio")))}</dd></div>
-        <div><dt>{_t("sig.linked", "PR có gắn ticket")}</dt><dd>{_esc(_fmt(pr.get("prs_with_ticket_ratio")))}</dd></div>
+        <div><dt>{_t("sig.blocker", "Tỷ lệ comment blocker/major")}</dt><dd>{_esc(_pct(com.get("blocker_major_ratio")))}</dd></div>
+        <div><dt>{_t("sig.linked", "PR có gắn ticket")}</dt><dd>{_esc(_pct(pr.get("prs_with_ticket_ratio")))}</dd></div>
       </dl>
     </div>
     <div class="stamp" aria-hidden="true">振り返り<br>{_esc(month)}</div>
@@ -1013,7 +1195,7 @@ figcaption + .chart {{ margin-top: 4px; }}
 
       <section id="comments">
         <h2>{_t("sec.comments", "Chất lượng comment")}</h2>
-        <p class="meta">{_t("comments.meta", vi_comments, bm=_fmt(com.get("blocker_major_ratio")), un=_fmt(com.get("unclassified_ratio")), total=_fmt(com.get("total", 0)))}</p>
+        <p class="meta">{_t("comments.meta", vi_comments, bm=_pct(com.get("blocker_major_ratio")), un=_pct(com.get("unclassified_ratio")), total=_fmt(com.get("total", 0)))}</p>
         {comment_chart}
         <h3>{_t("examples.title", "Ví dụ comment, ẩn tác giả")}</h3>
         {examples_html}
@@ -1029,12 +1211,12 @@ figcaption + .chart {{ margin-top: 4px; }}
         {_ledger([
             [("ov.in_list", "Ticket trong danh sách tháng"), tic.get("in_list")],
             [("ov.closed", "Ticket đóng trong tháng"), tic.get("closed_in_month")],
-            [("tickets.completion", "Tỷ lệ hoàn thành"), tic.get("completion_rate")],
+            [("tickets.completion", "Tỷ lệ hoàn thành"), _pct(tic.get("completion_rate"))],
             [("tickets.closed_per_member", "Ticket đóng mỗi thành viên"), tic.get("closed_per_member")],
             [("tickets.lead", "Lead time, trung vị (ngày)"), tic.get("median_lead_days")],
             [("tickets.open_long", f"Ticket mở quá {OPEN_LONG_DAYS} ngày",
               {"days": OPEN_LONG_DAYS}), tic.get("open_too_long")],
-            [("tickets.blocker", "Ticket có comment blocker/major"), tic.get("tickets_with_blocker_ratio")],
+            [("tickets.blocker", "Ticket có comment blocker/major"), _pct(tic.get("tickets_with_blocker_ratio"))],
             [("tickets.linked_prs", "PR liên kết mỗi ticket, trung vị"), tic.get("median_prs_per_ticket")],
             [("tickets.to_merge", "Ticket đến PR merge, trung vị (ngày)"), tic.get("median_ticket_to_merge_days")],
         ])}
@@ -1059,11 +1241,13 @@ figcaption + .chart {{ margin-top: 4px; }}
         <h2>{_t("sec.trend", vi_trend_title, n=len(trend))}</h2>
         <figure class="chart-fig">
           <figcaption>{_t("trend.fig_bm", "Tỷ lệ comment blocker/major theo tháng")}</figcaption>
-          {_svg_line(trend_months, trend_bm)}
+          {_svg_line(trend_months, trend_bm, percent=True,
+                     aria=("chart.trend.bm.aria", "Tỷ lệ comment blocker/major theo tháng: {data}"))}
         </figure>
         <figure class="chart-fig">
           <figcaption>{_t("trend.fig_merge", "Thời gian merge PR, trung vị (giờ)")}</figcaption>
-          {_svg_line(trend_months, trend_merge)}
+          {_svg_line(trend_months, trend_merge,
+                     aria=("chart.trend.merge.aria", "Thời gian merge PR trung vị theo tháng (giờ): {data}"))}
         </figure>
         {_table(
             [("col.month", "Tháng"), ("col.completion", "Tỷ lệ hoàn thành"),
@@ -1071,9 +1255,9 @@ figcaption + .chart {{ margin-top: 4px; }}
              ("col.merge_hours", "Merge, trung vị (giờ)")],
             [[
                 t.get("month"),
-                (t.get("tickets") or {}).get("completion_rate"),
-                (t.get("comments") or {}).get("blocker_major_ratio"),
-                (t.get("comments") or {}).get("unclassified_ratio"),
+                _pct((t.get("tickets") or {}).get("completion_rate")),
+                _pct((t.get("comments") or {}).get("blocker_major_ratio")),
+                _pct((t.get("comments") or {}).get("unclassified_ratio")),
                 (t.get("pr") or {}).get("median_merge_hours"),
             ] for t in trend],
         )}
@@ -1092,6 +1276,7 @@ figcaption + .chart {{ margin-top: 4px; }}
              ("col.points", "Points"), ("col.difficulty", "Độ khó"),
              ("col.score", "Điểm"), ("col.closed_at", "Đóng lúc")],
             ticket_rows,
+            ("detail.tickets_caption", "Chi tiết ticket"),
         )}
         <h3>PR</h3>
         {_filtered_table(
@@ -1099,6 +1284,7 @@ figcaption + .chart {{ margin-top: 4px; }}
              ("col.state", "State"), ("col.created_at", "Tạo lúc"),
              ("col.merged_at", "Merge lúc"), ("col.tickets", "Ticket")],
             pr_rows,
+            ("detail.pr_caption", "Chi tiết PR"),
         )}
       </section>
     </main>
@@ -1106,20 +1292,37 @@ figcaption + .chart {{ margin-top: 4px; }}
 </div>
 <script>
 document.querySelectorAll("table.filter-table").forEach(function (table) {{
-  var input = table.previousElementSibling;
-  if (input && input.classList.contains("table-filter")) {{
-    input.addEventListener("input", function () {{
-      var q = input.value.toLowerCase();
-      table.querySelectorAll("tbody tr").forEach(function (tr) {{
-        tr.style.display = tr.textContent.toLowerCase().indexOf(q) === -1 ? "none" : "";
-      }});
+  var wrap = table.closest(".table-scroll");
+  var bar = wrap ? wrap.previousElementSibling : null;
+  var input = bar ? bar.querySelector(".table-filter") : null;
+  var clear = bar ? bar.querySelector(".filter-clear") : null;
+  var tbody = table.querySelector("tbody");
+  var emptyRow = tbody.querySelector(".filter-empty");
+  function applyFilter() {{
+    if (!input) return;
+    var q = input.value.trim().toLowerCase();
+    var shown = 0;
+    tbody.querySelectorAll("tr:not(.filter-empty)").forEach(function (tr) {{
+      var hit = q === "" || tr.textContent.toLowerCase().indexOf(q) !== -1;
+      tr.style.display = hit ? "" : "none";
+      if (hit) shown++;
     }});
+    if (emptyRow) emptyRow.hidden = !(q !== "" && shown === 0);
+    if (clear) clear.hidden = q === "";
   }}
+  if (input) input.addEventListener("input", applyFilter);
+  if (clear) clear.addEventListener("click", function () {{
+    if (!input) return;
+    input.value = "";
+    applyFilter();
+    input.focus();
+  }});
   table.querySelectorAll("th").forEach(function (th, idx) {{
     th.tabIndex = 0;
     function toggle() {{
-      var tbody = table.querySelector("tbody");
-      var rows = Array.prototype.slice.call(tbody.querySelectorAll("tr"));
+      var rows = Array.prototype.slice.call(
+        tbody.querySelectorAll("tr:not(.filter-empty)")
+      );
       var asc = th.dataset.dir !== "asc";
       rows.sort(function (a, b) {{
         var x = (a.children[idx] || {{}}).textContent || "";
@@ -1131,6 +1334,7 @@ document.querySelectorAll("table.filter-table").forEach(function (table) {{
         return asc ? x.localeCompare(y) : y.localeCompare(x);
       }});
       rows.forEach(function (tr) {{ tbody.appendChild(tr); }});
+      if (emptyRow) tbody.appendChild(emptyRow);
       th.dataset.dir = asc ? "asc" : "desc";
       table.querySelectorAll("th").forEach(function (other) {{
         if (other === th) other.setAttribute("aria-sort", asc ? "ascending" : "descending");
@@ -1177,7 +1381,8 @@ document.querySelectorAll("table.filter-table").forEach(function (table) {{
     document.querySelectorAll("[data-i18n-aria]").forEach(function (el) {{
       if (el.dataset.viAria === undefined) el.dataset.viAria = el.getAttribute("aria-label") || "";
       var key = el.dataset.i18nAria;
-      el.setAttribute("aria-label", en ? (EN[key] || el.dataset.viAria) : el.dataset.viAria);
+      var tpl = en ? (EN[key] || el.dataset.viAria) : el.dataset.viAria;
+      el.setAttribute("aria-label", fill(tpl, el));
     }});
     document.querySelectorAll("[data-i18n-placeholder]").forEach(function (el) {{
       if (el.dataset.viPlaceholder === undefined) el.dataset.viPlaceholder = el.getAttribute("placeholder") || "";

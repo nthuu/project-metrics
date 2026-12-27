@@ -1,6 +1,6 @@
 # project-metrics
 
-Báo cáo định kỳ (tháng) cho team tự cải thiện: thu thập PR + comment từ Azure DevOps, GitHub; ticket + comment từ Backlog (Nulab), Jira; phân loại comment theo mức độ nghiêm trọng, ước lượng độ khó ticket, join PR với ticket, rồi xuất báo cáo team-level bằng Jupyter.
+Báo cáo định kỳ (tháng) cho team tự cải thiện: thu thập PR + comment từ Azure DevOps, GitHub; ticket + comment từ Backlog (Nulab), Jira; phân loại comment theo mức độ nghiêm trọng, ước lượng độ khó ticket, join PR với ticket, rồi xuất báo cáo team-level (HTML tự chứa + CSV).
 
 - Không dùng LLM hay API ngoài — phân loại bằng rule/keyword local (tiếng Nhật + tiếng Anh), độ khó bằng heuristic.
 - Số liệu gộp theo team/tháng, **không** có bảng theo từng cá nhân, **không** xếp hạng giữa các team.
@@ -52,23 +52,21 @@ Phạm vi: item có hoạt động trong khoảng thời gian + item còn mở +
 
 ### 2. Chạy báo cáo
 
-Mở `analysis.ipynb` trong Jupyter, đặt `TEAM` và `MONTH` (biến môi trường hoặc sửa cell đầu) rồi Run All. Notebook in bảng + biểu đồ: tổng quan, dòng chảy PR, phân bố nhãn comment (kèm ví dụ ẩn tác giả), xu hướng nhiều tháng, độ khó ticket, điểm cần bàn retro; ghi `data/processed/*.csv` và sinh **HTML report tự chứa** `reports/<team>-<YYYY-MM>.html`.
-
-Chạy headless:
-
 ```bash
-TEAM=team-a MONTH=2026-01 .venv/Scripts/python -m jupyter nbconvert --to notebook --execute analysis.ipynb --output-dir /tmp --output report.ipynb
+.venv/Scripts/python report.py --team team-a --month 2026-01
 ```
+
+Mặc định `--team` = team đầu tiên trong `teams.yml`, `--month` = tháng hiện tại. Thư mục lấy từ env (hoặc cờ `--data-dir`, `--teams`, `--teams-dir`, `--processed-dir`, `--reports-dir`): `DATA_DIR` (mặc định `data/raw`), `TEAMS_PATH` (`teams.yml`), `TEAMS_DIR` (`teams`), `PROCESSED_DIR` (`data/processed`), `REPORTS_DIR` (`reports`). Lệnh in tóm tắt + điểm retro, ghi `data/processed/*.csv` và sinh **HTML report tự chứa** `reports/<team>-<YYYY-MM>.html`.
 
 ### 3. HTML report
 
-Mỗi lần chạy notebook sinh một file `reports/<team>-<YYYY-MM>.html` (đổi thư mục bằng env `REPORTS_DIR`): CSS/JS/chart SVG nằm hết trong file, mở trực tiếp bằng trình duyệt, không cần mạng hay server — gửi Slack/mail cho team như file Excel. Bảng chi tiết ticket/PR có lọc và sort. Muốn báo cáo Excel cho manager thì tạo riêng từ `data/processed/*.csv`.
+Mỗi lần chạy sinh một file `reports/<team>-<YYYY-MM>.html` (đổi thư mục bằng env `REPORTS_DIR`): CSS/JS/chart SVG nằm hết trong file, mở trực tiếp bằng trình duyệt, không cần mạng hay server — gửi Slack/mail cho team như file Excel. Bảng chi tiết ticket/PR có lọc và sort. Muốn báo cáo Excel cho manager thì tạo riêng từ `data/processed/*.csv`.
 
 ### 4. Data giả để chạy thử
 
 ```bash
 .venv/Scripts/python make_demo_data.py --out demo --teams 2 --months 6 --seed 42
-DATA_DIR=demo/raw TEAMS_PATH=demo/teams.yml TEAMS_DIR=demo/teams .venv/Scripts/python -m jupyter nbconvert --to notebook --execute analysis.ipynb --output-dir demo --output demo.ipynb
+DATA_DIR=demo/raw TEAMS_PATH=demo/teams.yml TEAMS_DIR=demo/teams PROCESSED_DIR=demo/processed REPORTS_DIR=demo/reports .venv/Scripts/python report.py --team team-1 --month 2026-12
 ```
 
 Generator deterministic theo `--seed`, sinh đủ 4 nguồn raw, `teams.yml`, CSV tháng, comment 7 nhãn, bot, review body rỗng, ký tự HTML để test escape. Output demo nằm trong `demo/` (git-ignored).
@@ -91,6 +89,7 @@ Generator deterministic theo `--seed`, sinh đủ 4 nguồn raw, `teams.yml`, CS
 
 ```
 fetch.py              # CLI fetch 4 nguồn -> data/raw/*.json
+report.py             # CLI tạo báo cáo -> data/processed/*.csv + reports/*.html
 metrics/config.py     # đọc teams.yml, CSV ticket tháng, env
 metrics/normalize.py  # raw JSON -> DataFrame (UTC, schema chung, ghi CSV an toàn)
 metrics/classify.py   # rule phân loại comment (Nhật + Anh)
@@ -98,8 +97,7 @@ metrics/join.py       # tách mã ticket từ PR, join PR-ticket
 metrics/difficulty.py # heuristic độ khó ticket
 metrics/report.py     # pipeline: scope -> classify -> join -> difficulty -> metrics, retro, export CSV
 metrics/html_report.py # HTML report tự chứa (SVG chart, bảng sort/filter)
-make_demo_data.py     # sinh data giả deterministic để chạy thử notebook/report
-analysis.ipynb        # lớp hiển thị báo cáo
+make_demo_data.py     # sinh data giả deterministic để chạy thử report
 ```
 
 Design: `docs/superpowers/specs/2026-12-26-project-metrics-design.md`, `docs/superpowers/specs/2026-12-26-html-report-design.md`

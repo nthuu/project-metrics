@@ -123,6 +123,41 @@ def test_language_switch_defaults_to_vietnamese(tmp_path):
     assert "report-lang" in html
 
 
+def test_html_report_accessible_controls_and_percentages(tmp_path):
+    github = {
+        "prs": [{
+            "source": "github", "repo": "o/r", "number": 1, "title": "J-1",
+            "branch": "j-1", "author": "alice", "state": "closed",
+            "created": "2026-01-02T00:00:00Z", "merged_at": "2026-01-02T12:00:00Z",
+        }],
+        "pr_comments": [{
+            "source": "github", "repo": "o/r", "pr_number": 1, "kind": "review_comment",
+            "author": "bob", "created": "2026-01-02T02:00:00Z", "body": "must fix",
+        }],
+    }
+    jira = {
+        "tickets": [{
+            "source": "jira", "key": "J-1", "project": "J", "type": "Story",
+            "title": "Fix login", "status": "Done", "status_category": "done",
+            "created": "2026-01-01T00:00:00Z", "updated": "2026-01-03T00:00:00Z",
+            "closed": "2026-01-03T00:00:00Z",
+        }],
+        "ticket_comments": [],
+    }
+    rep = _report(tmp_path, months={"2026-01": ["J-1"]}, github=github, jira=jira)
+    html = write_html_report(rep, tmp_path / "reports").read_text(encoding="utf-8")
+    assert "100%" in html
+    assert '<th scope="col">' in html
+    assert 'class="table-scroll"' in html
+    assert 'class="filter-clear"' in html
+    assert 'class="filter-empty" hidden' in html
+    assert 'class="sr-only"' in html
+    assert 'data-i18n-aria="chart.comments.aria"' in html
+    assert 'aria-label="Phân bố nhãn comment: ' in html
+    assert "overflow-x: clip" in html
+    assert "No matching rows" in html
+
+
 def test_html_report_shows_repeated_comments(tmp_path):
     github = {
         "prs": [
