@@ -502,6 +502,72 @@ def test_main_unknown_team_exits(tmp_path):
                     "--out", str(tmp_path / "raw")])
 
 
+def test_pr_ticket_keys_extracts_active_pr_keys():
+    import datetime as dt
+
+    cutoff = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
+    end = dt.datetime(2026, 2, 1, tzinfo=dt.timezone.utc)
+    prs = [
+        {"title": "J-9 fix", "description": "see B-2", "branch": "feature/J-3",
+         "created": "2026-01-05T00:00:00Z", "merged_at": None},
+        {"title": "J-8", "description": "", "branch": "b",
+         "created": "2025-12-20T00:00:00Z", "merged_at": "2026-01-02T00:00:00Z"},
+        {"title": "J-7", "description": "", "branch": "b",
+         "created": "2025-12-20T00:00:00Z", "merged_at": None},
+        {"title": "J-6 boundary", "description": "", "branch": "b",
+         "created": "2026-02-01T00:00:00Z", "merged_at": None},
+        {"title": "J-5 boundary", "description": "", "branch": "b",
+         "created": "2026-01-01T00:00:00Z", "merged_at": None},
+        {"title": "X-1 unknown prefix", "description": "", "branch": "b",
+         "created": "2026-01-10T00:00:00Z", "merged_at": None},
+    ]
+    assert fetch._pr_ticket_keys(prs, ["J", "B"], cutoff, end) == {
+        "J-9", "B-2", "J-3", "J-8", "J-5",
+    }
+
+
+def test_main_supplements_ticket_keys_from_prs(tmp_path, monkeypatch):
+    teams = tmp_path / "teams.yml"
+    teams.write_text(
+        "teams:\n"
+        "  a:\n"
+        "    members: [{name: x}]\n"
+        "    github: {repos: [o/r]}\n"
+        "    jira: {projects: [J]}\n",
+        encoding="utf-8",
+    )
+    tdir = tmp_path / "teams" / "a"
+    tdir.mkdir(parents=True)
+    (tdir / "tickets-2026-01.csv").write_text("key\nJ-1\n", encoding="utf-8")
+    pr = {"number": 1, "title": "Fix J-9", "description": "", "branch": "b",
+          "created": "2026-01-05T00:00:00Z", "merged_at": None, "state": "open"}
+    seen = {}
+
+    def fake_github(repos, since, until, token, *, orgs=()):
+        return {"prs": [pr], "pr_comments": []}
+
+    def fake_jira(projects, keys, since, until, base_url, email, token,
+                  story_points_field=None):
+        seen["keys"] = set(keys)
+        return {"tickets": [], "ticket_comments": []}
+
+    monkeypatch.setattr(fetch, "fetch_github", fake_github)
+    monkeypatch.setattr(fetch, "fetch_jira", fake_jira)
+    monkeypatch.setenv("GITHUB_TOKEN", "tok")
+    monkeypatch.setenv("JIRA_BASE_URL", "https://jira.example")
+    monkeypatch.setenv("JIRA_EMAIL", "e@x")
+    monkeypatch.setenv("JIRA_API_TOKEN", "tok")
+    fetch.main([
+        "--sources", "jira,github", "--team", "a",
+        "--from", "2026-01-01", "--to", "2026-01-31",
+        "--teams", str(teams), "--teams-dir", str(tmp_path / "teams"),
+        "--out", str(tmp_path / "raw"),
+    ])
+    assert seen["keys"] == {"J-1", "J-9"}
+    assert (tmp_path / "raw" / "github.json").exists()
+    assert (tmp_path / "raw" / "jira.json").exists()
+
+
 def _azure_pr_raw(number, title):
     return {
         "pullRequestId": number, "title": title, "description": "d",

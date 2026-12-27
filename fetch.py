@@ -10,6 +10,7 @@ import requests
 from metrics.config import (
     load_teams, months_between, resolve_env, ticket_keys_by_month, unique_sources,
 )
+from metrics.join import extract_ticket_keys
 
 # ponytail: REST direct, no SDKs; pagination loops are sequential (fine for a 1-year report)
 
@@ -499,6 +500,23 @@ def fetch_jira(projects, keys, since: dt.date, until: dt.date, base_url: str, em
     return {"tickets": tickets, "ticket_comments": comments}
 
 
+def _pr_ticket_keys(prs, project_keys, cutoff: dt.datetime, end_excl: dt.datetime) -> set[str]:
+    """Ticket keys mentioned by PRs created or merged within [cutoff, end_excl)."""
+    out = set()
+    for pr in prs:
+        active = False
+        for field in ("created", "merged_at"):
+            ts = _parse_ts(pr.get(field))
+            if ts is not None and cutoff <= ts < end_excl:
+                active = True
+                break
+        if not active:
+            continue
+        for field in ("title", "description", "branch"):
+            out |= extract_ticket_keys(pr.get(field), project_keys)
+    return out
+
+
 def main(argv=None):
     today = dt.date.today()
     parser = argparse.ArgumentParser(
@@ -551,12 +569,33 @@ def main(argv=None):
             env.get("JIRA_STORY_POINTS_FIELD"),
         ),
     }
-    for name in [s.strip() for s in args.sources.split(",") if s.strip()]:
+    requested = [s.strip() for s in args.sources.split(",") if s.strip()]
+    unknown = [s for s in requested if s not in fetchers]
+    if unknown:
+        parser.error(f"unknown source(s): {', '.join(unknown)}")
+    pr_names = [s for s in requested if s in ("azure", "github")]
+    ticket_names = [s for s in requested if s in ("backlog", "jira")]
+
+    def run(name):
         data = fetchers[name]()
         path = out_dir / f"{name}.json"
         path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         counts = ", ".join(f"{k}={len(v)}" for k, v in data.items())
         print(f"{name}: {counts} -> {path}")
+        return data
+
+    pr_data = {name: run(name) for name in pr_names}
+    if ticket_names:
+        cutoff, end_excl = fetch_window(args.from_date, args.to_date)
+        project_keys = sorted(
+            set(sources_cfg["backlog_projects"]) | set(sources_cfg["jira_projects"])
+        )
+        for data in pr_data.values():
+            ticket_keys |= _pr_ticket_keys(
+                data.get("prs") or [], project_keys, cutoff, end_excl,
+            )
+        for name in ticket_names:
+            run(name)
 
 
 if __name__ == "__main__":
