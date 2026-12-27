@@ -8,7 +8,7 @@ from dotenv import dotenv_values
 
 ENV_KEYS = [
     "AZURE_ORG", "AZURE_PROJECT", "AZURE_PAT",
-    "GITHUB_TOKEN",
+    "GITHUB_ORG", "GITHUB_TOKEN",
     "BACKLOG_SPACE", "BACKLOG_API_KEY",
     "JIRA_BASE_URL", "JIRA_EMAIL", "JIRA_API_TOKEN", "JIRA_STORY_POINTS_FIELD",
 ]
@@ -53,9 +53,10 @@ def team_sources(team_cfg: dict) -> dict:
     out = {}
     for kind, (field, out_key) in SOURCE_KEYS.items():
         section = team_cfg.get(kind)
-        values = sorted((section or {}).get(field) or [])
-        if kind == "azure" and section is not None and not values:
-            values = ["*"]  # all repos in each AZURE_PROJECT
+        raw = (section or {}).get(field)
+        values = sorted(raw or [])
+        if kind in ("azure", "github") and raw is None:
+            values = ["*"]  # default: all repos in AZURE_PROJECT / GITHUB_ORG
         out[out_key] = values
     return out
 

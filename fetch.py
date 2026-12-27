@@ -219,7 +219,8 @@ def _basic_auth(user: str, secret: str) -> str:
     return f"Basic {token}"
 
 
-def fetch_github(repos, since: dt.date, until: dt.date, token: str, *, http=None) -> dict:
+def fetch_github(repos, since: dt.date, until: dt.date, token: str, *,
+                 orgs=(), http=None) -> dict:
     http = http or requests.Session()
     base = "https://api.github.com"
     headers = {
@@ -228,7 +229,23 @@ def fetch_github(repos, since: dt.date, until: dt.date, token: str, *, http=None
     }
     cutoff, end_excl = fetch_window(since, until)
     prs, comments = [], []
-    for repo in repos:
+    repo_list = list(repos or [])
+    if "*" in repo_list:
+        if not orgs:
+            raise ValueError("GITHUB_ORG is required when github.repos is '*' or omitted")
+        for org in orgs:
+            for item in github_list(
+                http, f"{base}/orgs/{org}/repos", headers,
+                {"type": "all", "sort": "full_name"},
+            ):
+                if item.get("full_name"):
+                    repo_list.append(item["full_name"])
+    targets, seen_repos = [], set()
+    for repo in repo_list:
+        if repo != "*" and repo not in seen_repos:
+            seen_repos.add(repo)
+            targets.append(repo)
+    for repo in targets:
         seen = set()
 
         def add_pr(raw):
@@ -291,8 +308,8 @@ def fetch_azure(repos, since: dt.date, until: dt.date, org: str,
         projects = _split_env(projects)
     prs, comments = [], []
     targets = []
-    if not repos or "*" in repos:
-        # default: every repo in each project
+    if "*" in (repos or []):
+        # explicit wildcard: every repo in each project
         for project in projects:
             try:
                 payload = request_json(
@@ -522,6 +539,7 @@ def main(argv=None):
         ),
         "github": lambda: fetch_github(
             sources_cfg["github_repos"], args.from_date, args.to_date, env["GITHUB_TOKEN"],
+            orgs=_split_env(env.get("GITHUB_ORG", "")),
         ),
         "backlog": lambda: fetch_backlog(
             sources_cfg["backlog_projects"], ticket_keys, args.from_date, args.to_date,

@@ -397,14 +397,63 @@ def test_fetch_azure_default_fetches_all_repos_in_each_project():
             return _HttpResp(200, {"value": []})
         return _HttpResp(200, {})
 
-    for repos in ([], ["*"]):
-        out = fetch.fetch_azure(
-            repos, dt.date(2026, 1, 1), dt.date(2026, 1, 31),
-            "org", ["projA", "projB"], "pat", http=_Http(handler),
+    out = fetch.fetch_azure(
+        ["*"], dt.date(2026, 1, 1), dt.date(2026, 1, 31),
+        "org", ["projA", "projB"], "pat", http=_Http(handler),
+    )
+    assert sorted(p["repo"] for p in out["prs"]) == [
+        "projA/r1", "projA/r2", "projB/r2",
+    ]
+    empty = fetch.fetch_azure(
+        [], dt.date(2026, 1, 1), dt.date(2026, 1, 31),
+        "org", ["projA", "projB"], "pat", http=_Http(handler),
+    )
+    assert empty == {"prs": [], "pr_comments": []}
+
+
+def test_fetch_github_default_all_org_repos():
+    import datetime as dt
+
+    seen = []
+    pr = {
+        "number": 3, "title": "hello", "body": "d",
+        "head": {"ref": "b"}, "user": {"login": "alice"},
+        "state": "open", "created_at": "2026-01-02T00:00:00Z",
+        "updated_at": "2026-01-02T00:00:00Z",
+    }
+
+    def handler(url, headers, params):
+        seen.append(url)
+        if url.endswith("/orgs/acme/repos"):
+            return _HttpResp(200, [
+                {"full_name": "acme/a"}, {"full_name": "acme/b"},
+            ])
+        if url.endswith("/repos/acme/b/pulls"):
+            return _HttpResp(200, [pr] if params.get("state") == "all" else [])
+        if url.endswith("/repos/acme/b/pulls/3"):
+            return _HttpResp(200, {"changed_files": 1, "additions": 1,
+                                   "deletions": 0, "commits": 1})
+        return _HttpResp(200, [])
+
+    out = fetch.fetch_github(
+        ["*"], dt.date(2026, 1, 1), dt.date(2026, 1, 31), "tok",
+        orgs=["acme"], http=_Http(handler),
+    )
+    assert [p["repo"] for p in out["prs"]] == ["acme/b"]
+    assert any("/orgs/acme/repos" in u for u in seen)
+    assert any("/repos/acme/a/pulls" in u for u in seen)
+    assert any("/repos/acme/b/pulls" in u for u in seen)
+
+    import pytest
+    with pytest.raises(ValueError):
+        fetch.fetch_github(
+            ["*"], dt.date(2026, 1, 1), dt.date(2026, 1, 31), "tok",
+            orgs=[], http=_Http(handler),
         )
-        assert sorted(p["repo"] for p in out["prs"]) == [
-            "projA/r1", "projA/r2", "projB/r2",
-        ]
+    assert fetch.fetch_github(
+        [], dt.date(2026, 1, 1), dt.date(2026, 1, 31), "tok",
+        orgs=["acme"], http=_Http(handler),
+    ) == {"prs": [], "pr_comments": []}
 
 
 def test_main_filters_to_selected_team(tmp_path, monkeypatch):
@@ -425,7 +474,7 @@ def test_main_filters_to_selected_team(tmp_path, monkeypatch):
     )
     seen = {}
 
-    def fake_github(repos, since, until, token):
+    def fake_github(repos, since, until, token, *, orgs=()):
         seen["github"] = list(repos)
         return {"prs": [], "pr_comments": []}
 

@@ -222,6 +222,22 @@ def test_report_azure_unknown_size_not_zero(tmp_path):
     assert rep["current"]["pr"]["opened"] == 1
 
 
+def test_report_github_wildcard_matches_all_repos(tmp_path):
+    github = {
+        "prs": [
+            {"source": "github", "repo": "o/a", "number": 1, "title": "a",
+             "branch": "a", "author": "alice", "created": "2026-01-02T00:00:00Z",
+             "state": "open"},
+            {"source": "github", "repo": "o/b", "number": 2, "title": "b",
+             "branch": "b", "author": "alice", "created": "2026-01-03T00:00:00Z",
+             "state": "open"},
+        ],
+        "pr_comments": [],
+    }
+    rep = _report(tmp_path, months={"2026-01": []}, github_repos=("*",), github=github)
+    assert rep["current"]["pr"]["opened"] == 2
+
+
 def test_report_trend_and_retro(tmp_path):
     jira = {
         "tickets": [

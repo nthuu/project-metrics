@@ -36,6 +36,13 @@ def _matches_azure_repo(series: pd.Series, selectors) -> pd.Series:
     return hit
 
 
+def _matches_repo(series: pd.Series, selectors) -> pd.Series:
+    sel = set(selectors)
+    if "*" in sel:
+        return pd.Series(True, index=series.index)
+    return series.isin(sel)
+
+
 def _exclude_ticket_types(tickets: pd.DataFrame) -> pd.DataFrame:
     if tickets.empty or "type" not in tickets:
         return tickets
@@ -323,14 +330,14 @@ def build_team_report(
     prs = data["prs"]
     pr_mask = (
         ((prs["source"] == "azure") & _matches_azure_repo(prs["repo"], azure_repos))
-        | ((prs["source"] == "github") & prs["repo"].isin(github_repos))
+        | ((prs["source"] == "github") & _matches_repo(prs["repo"], github_repos))
     )
     prs = prs[pr_mask].copy()
     pr_comments = data["pr_comments"]
     pr_comments = pr_comments[
         ((pr_comments["source"] == "azure")
          & _matches_azure_repo(pr_comments["repo"], azure_repos))
-        | ((pr_comments["source"] == "github") & pr_comments["repo"].isin(github_repos))
+        | ((pr_comments["source"] == "github") & _matches_repo(pr_comments["repo"], github_repos))
     ].copy()
 
     months = months_window(year_month, prev_months + 1)

@@ -45,8 +45,29 @@ def test_team_sources_azure_defaults_to_all_repos(tmp_path):
     )
     teams = load_teams(tmp_path / "teams.yml")
     assert team_sources(teams["a"])["azure_repos"] == ["*"]
-    assert team_sources(teams["b"])["azure_repos"] == []
+    assert team_sources(teams["b"])["azure_repos"] == ["*"]
     assert unique_sources(teams)["azure_repos"] == ["*"]
+    assert team_sources({"members": [], "azure": {"repos": []}})["azure_repos"] == []
+
+
+def test_team_sources_github_defaults_to_all_org_repos(tmp_path):
+    (tmp_path / "teams.yml").write_text(
+        "teams:\n"
+        "  a:\n"
+        "    members: [{name: x}]\n"
+        "  b:\n"
+        "    members: [{name: y}]\n"
+        "    github: {repos: []}\n"
+        "  c:\n"
+        "    members: [{name: z}]\n"
+        "    github: {repos: [o/r]}\n",
+        encoding="utf-8",
+    )
+    teams = load_teams(tmp_path / "teams.yml")
+    assert team_sources(teams["a"])["github_repos"] == ["*"]
+    assert team_sources(teams["b"])["github_repos"] == []
+    assert team_sources(teams["c"])["github_repos"] == ["o/r"]
+    assert unique_sources(teams)["github_repos"] == ["*", "o/r"]
 
 
 def test_load_ticket_keys_from_csv(tmp_path):

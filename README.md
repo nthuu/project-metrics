@@ -21,12 +21,12 @@ python -m venv .venv
 | Biến | Ý nghĩa |
 |---|---|
 | `AZURE_ORG`, `AZURE_PROJECT`, `AZURE_PAT` | Tổ chức, project (nhiều project thì phân tách bằng dấu phẩy, vd `projA,projB`; repo không có trong project bị bỏ qua) và Personal Access Token (đọc repo). Mặc định lấy **tất cả repo** trong từng project (định danh `<project>/<repo>`). Muốn giới hạn thì khai báo `azure.repos` trong `teams.yml`: `project/repo` chọn đúng project, tên trần `repo` tìm ở mọi project |
-| `GITHUB_TOKEN` | Token đọc repo trên github.com |
+| `GITHUB_ORG`, `GITHUB_TOKEN` | Org GitHub (nhiều org phân tách bằng dấu phẩy) và token đọc repo. Mặc định lấy **tất cả repo** trong từng org; muốn giới hạn thì khai báo `github.repos` trong `teams.yml` (`owner/repo`) |
 | `BACKLOG_SPACE`, `BACKLOG_API_KEY` | Space và API key của Backlog |
 | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN` | Jira Cloud (vd `https://your-domain.atlassian.net`) |
 | `JIRA_STORY_POINTS_FIELD` | Custom field ID story point (vd `customfield_10016`), có thể để trống |
 
-2. Sửa `teams.yml`: khai báo từng team gồm `members` (số thành viên dùng tính chỉ số đầu người), repo Azure/GitHub, project Backlog/Jira. `azure: {}` (hoặc bỏ trống `repos`) = lấy tất cả repo trong mọi `AZURE_PROJECT`.
+2. Sửa `teams.yml`: khai báo từng team gồm `members` (số thành viên dùng tính chỉ số đầu người), repo Azure/GitHub, project Backlog/Jira. Không khai báo `azure`/`github` (hoặc bỏ trống `repos`) = lấy tất cả repo trong mọi `AZURE_PROJECT` / `GITHUB_ORG`; `repos: []` = không lấy nguồn đó.
 
 3. Danh sách ticket team làm trong tháng: `teams/<team>/tickets-YYYY-MM.csv`, cột `key`:
 

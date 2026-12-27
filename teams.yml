@@ -1,8 +1,10 @@
 # Team config: each team lists its members (used for team size / optional author
 # filtering), the Azure/GitHub repos and Backlog/Jira projects it owns, and its
 # monthly ticket list lives at teams/<team>/tickets-YYYY-MM.csv (column: key).
-# Azure repos: omit `repos` (or `azure: {}`) = all repos in every AZURE_PROJECT;
+# Azure: omit azure/repos = all repos in every AZURE_PROJECT; `repos: []` = none;
 # `project/repo` pins one project; bare `repo` searches every AZURE_PROJECT.
+# GitHub: omit github/repos = all repos in every GITHUB_ORG; `repos: []` = none;
+# `owner/repo` limits to the listed repos.
 teams:
   example-team:
     members:
@@ -11,9 +13,6 @@ teams:
         azure: alice@example.com
         backlog: alice
         jira: alice@example.com
-    azure: {}
-    github:
-      repos: [example-org/example-repo]
     backlog:
       projects: [EX]
     jira:
