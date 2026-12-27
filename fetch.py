@@ -278,48 +278,63 @@ def fetch_github(repos, since: dt.date, until: dt.date, token: str, *, http=None
     return {"prs": prs, "pr_comments": comments}
 
 
-def fetch_azure(repos, since: dt.date, until: dt.date, org: str, project: str, pat: str,
-                *, http=None) -> dict:
+def _split_env(value: str) -> list[str]:
+    return [v.strip() for v in (value or "").split(",") if v.strip()]
+
+
+def fetch_azure(repos, since: dt.date, until: dt.date, org: str,
+                projects, pat: str, *, http=None) -> dict:
     http = http or requests.Session()
     headers = {"Authorization": _basic_auth("", pat)}
     cutoff, end_excl = fetch_window(since, until)
+    if isinstance(projects, str):
+        projects = _split_env(projects)
     prs, comments = [], []
-    for repo in repos:
-        base = f"https://dev.azure.com/{org}/{project}/_apis/git/repositories/{repo}"
-        skip = 0
-        while True:
-            payload = request_json(
-                http, f"{base}/pullrequests", headers=headers,
-                params={"api-version": "7.1", "searchCriteria.status": "all",
-                        "$top": 100, "$skip": skip},
-            )
-            batch = payload.get("value") or []
-            for raw in batch:
-                mapped = map_azure_pr(raw, repo)
-                closed = _parse_ts(mapped["closed_at"])
-                if mapped["state"] != "open" and closed and closed < cutoff:
+    for project in projects:
+        for repo in repos:
+            base = f"https://dev.azure.com/{org}/{project}/_apis/git/repositories/{repo}"
+            list_params = {"api-version": "7.1", "searchCriteria.status": "all",
+                           "$top": 100, "$skip": 0}
+            try:
+                payload = request_json(
+                    http, f"{base}/pullrequests", headers=headers, params=list_params,
+                )
+            except requests.HTTPError as exc:
+                resp = getattr(exc, "response", None)
+                if resp is not None and resp.status_code == 404:
                     continue
-                if not before_end(mapped["created"], end_excl):
-                    continue
-                prs.append(mapped)
-                pid = mapped["number"]
-                threads = request_json(
-                    http, f"{base}/pullrequests/{pid}/threads", headers=headers,
-                    params={"api-version": "7.1"},
-                ).get("value") or []
-                for thread in threads:
-                    file_path = (thread.get("threadContext") or {}).get("filePath")
-                    for c in thread.get("comments") or []:
-                        if not (c.get("content") or "").strip():
-                            continue
-                        if not before_end(c.get("publishedDate"), end_excl):
-                            continue
-                        comments.append(map_azure_comment(
-                            {**c, "file_path": file_path}, repo, pid,
-                        ))
-            if len(batch) < 100:
-                break
-            skip += 100
+                raise
+            while True:
+                batch = payload.get("value") or []
+                for raw in batch:
+                    mapped = map_azure_pr(raw, repo)
+                    closed = _parse_ts(mapped["closed_at"])
+                    if mapped["state"] != "open" and closed and closed < cutoff:
+                        continue
+                    if not before_end(mapped["created"], end_excl):
+                        continue
+                    prs.append(mapped)
+                    pid = mapped["number"]
+                    threads = request_json(
+                        http, f"{base}/pullrequests/{pid}/threads", headers=headers,
+                        params={"api-version": "7.1"},
+                    ).get("value") or []
+                    for thread in threads:
+                        file_path = (thread.get("threadContext") or {}).get("filePath")
+                        for c in thread.get("comments") or []:
+                            if not (c.get("content") or "").strip():
+                                continue
+                            if not before_end(c.get("publishedDate"), end_excl):
+                                continue
+                            comments.append(map_azure_comment(
+                                {**c, "file_path": file_path}, repo, pid,
+                            ))
+                if len(batch) < 100:
+                    break
+                list_params["$skip"] += 100
+                payload = request_json(
+                    http, f"{base}/pullrequests", headers=headers, params=list_params,
+                )
     return {"prs": prs, "pr_comments": comments}
 
 
@@ -465,7 +480,7 @@ def main(argv=None):
     fetchers = {
         "azure": lambda: fetch_azure(
             sources_cfg["azure_repos"], args.from_date, args.to_date,
-            env["AZURE_ORG"], env["AZURE_PROJECT"], env["AZURE_PAT"],
+            env["AZURE_ORG"], _split_env(env["AZURE_PROJECT"]), env["AZURE_PAT"],
         ),
         "github": lambda: fetch_github(
             sources_cfg["github_repos"], args.from_date, args.to_date, env["GITHUB_TOKEN"],

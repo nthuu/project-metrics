@@ -342,3 +342,40 @@ def test_fetch_jira_connector_end_to_end():
     assert out["tickets"][0]["key"] == "J-1" and out["tickets"][0]["points"] == 5
     assert out["ticket_comments"][0]["body"] == "must fix"
     assert captured["headers"]["Authorization"].startswith("Basic ")
+
+
+class _FailResp(_HttpResp):
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            obj = type("FakeResponseObj", (), {"status_code": self.status_code})()
+            raise fetch.requests.HTTPError(f"HTTP {self.status_code}", response=obj)
+
+
+def test_fetch_azure_multiple_projects_skips_missing_repo():
+    import datetime as dt
+
+    pr = {
+        "pullRequestId": 12, "title": "J-2", "description": "d",
+        "sourceRefName": "refs/heads/j-2", "createdBy": {"uniqueName": "alice@x"},
+        "status": "completed", "creationDate": "2026-01-02T00:00:00Z",
+        "closedDate": "2026-01-03T00:00:00Z", "reviewers": [],
+    }
+    seen_urls = []
+
+    def handler(url, headers, params):
+        seen_urls.append(url)
+        if "/projA/" in url and url.endswith("/pullrequests"):
+            return _HttpResp(200, {"value": [pr]})
+        if "/projA/" in url and url.endswith("/threads"):
+            return _HttpResp(200, {"value": []})
+        if "/projB/" in url:
+            return _FailResp(404)
+        return _HttpResp(200, {})
+
+    out = fetch.fetch_azure(
+        ["r1"], dt.date(2026, 1, 1), dt.date(2026, 1, 31),
+        "org", ["projA", "projB"], "pat", http=_Http(handler),
+    )
+    assert [p["number"] for p in out["prs"]] == [12]
+    assert any("/projA/" in u for u in seen_urls)
+    assert any("/projB/" in u for u in seen_urls)
