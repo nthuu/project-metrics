@@ -36,7 +36,7 @@ PROJ-123
 PROJ-124
 ```
 
-Danh sách này là phạm vi ticket của team trong tháng và là mẫu số tỷ lệ hoàn thành.
+Danh sách này là phạm vi ticket của team trong tháng và là mẫu số tỷ lệ hoàn thành. Ticket ID gắn với PR mở/merge trong tháng được cộng thêm vào danh sách tháng đó (dedupe) và cũng tính vào mẫu số; `fetch.py` tự trích các key này từ `title`/`description`/`branch` của PR hoạt động trong `--from..--to` và fetch bổ sung từ Backlog/Jira.
 
 ## Chạy
 

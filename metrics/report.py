@@ -43,6 +43,19 @@ def _matches_repo(series: pd.Series, selectors) -> pd.Series:
     return series.isin(sel)
 
 
+def _pr_ticket_keys_in_month(prs: pd.DataFrame, start, end) -> set[str]:
+    """Ticket keys attached to PRs created or merged within [start, end)."""
+    if prs is None or prs.empty or "ticket_keys" not in prs:
+        return set()
+    created = pd.to_datetime(prs["created"], utc=True)
+    merged = pd.to_datetime(prs["merged_at"], utc=True)
+    active = ((created >= start) & (created < end)) | ((merged >= start) & (merged < end))
+    out: set[str] = set()
+    for keys in prs.loc[active, "ticket_keys"]:
+        out.update(keys or [])
+    return out
+
+
 def _exclude_ticket_types(tickets: pd.DataFrame) -> pd.DataFrame:
     if tickets.empty or "type" not in tickets:
         return tickets
@@ -340,8 +353,13 @@ def build_team_report(
         | ((pr_comments["source"] == "github") & _matches_repo(pr_comments["repo"], github_repos))
     ].copy()
 
+    prs = attach_ticket_keys(prs, project_keys)
+
     months = months_window(year_month, prev_months + 1)
     month_keys = ticket_keys_by_month(team, months, teams_dir=teams_dir)
+    for ym in months:
+        s_ym, e_ym = _month_bounds(ym)
+        month_keys[ym] = month_keys.get(ym, set()) | _pr_ticket_keys_in_month(prs, s_ym, e_ym)
     all_month_keys = set().union(*month_keys.values()) if month_keys else set()
 
     tickets = _exclude_ticket_types(data["tickets"])
@@ -352,7 +370,6 @@ def build_team_report(
     pr_comments = filter_comments(pr_comments)
     ticket_comments = filter_comments(ticket_comments)
 
-    prs = attach_ticket_keys(prs, project_keys)
     links = link_prs_to_tickets(prs, tickets)
     tickets = compute_difficulty(tickets, ticket_comments, links, prs)
 

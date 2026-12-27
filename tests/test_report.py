@@ -351,3 +351,81 @@ def test_report_azure_repo_identity_scoped_by_project(tmp_path):
     (tmp_path / "c").mkdir()
     wild = _report(tmp_path / "c", azure_repos=("*",), azure=azure)
     assert wild["current"]["pr"]["opened"] == 3
+
+
+def test_report_supplements_tickets_from_active_prs(tmp_path):
+    github = {
+        "prs": [
+            {"source": "github", "repo": "o/r", "number": 1, "title": "J-2 fix",
+             "branch": "j-2", "author": "alice", "state": "open",
+             "created": "2026-01-05T00:00:00Z", "merged_at": None},
+            {"source": "github", "repo": "o/r", "number": 2, "title": "J-4",
+             "branch": "j-4", "author": "alice", "state": "closed",
+             "created": "2025-12-10T00:00:00Z", "merged_at": "2025-12-12T00:00:00Z"},
+            {"source": "github", "repo": "o/r", "number": 3, "title": "J-1",
+             "branch": "j-1", "author": "alice", "state": "open",
+             "created": "2026-01-01T00:00:00Z", "merged_at": None},
+            {"source": "github", "repo": "o/r", "number": 4, "title": "chore",
+             "branch": "c", "author": "alice", "state": "open",
+             "created": "2026-01-05T00:00:00Z", "merged_at": None},
+            {"source": "github", "repo": "o/r", "number": 5, "title": "J-6 old",
+             "branch": "j-6", "author": "alice", "state": "open",
+             "created": "2025-11-15T00:00:00Z", "merged_at": None},
+        ],
+        "pr_comments": [
+            {"source": "github", "repo": "o/r", "pr_number": 5, "kind": "review_comment",
+             "author": "bob", "created": "2026-01-10T00:00:00Z", "body": "looks good"},
+        ],
+    }
+    jira = {
+        "tickets": [
+            {"source": "jira", "key": "J-1", "project": "J", "type": "Story",
+             "status": "Done", "status_category": "done",
+             "created": "2026-01-01T00:00:00Z",
+             "updated": "2026-01-03T00:00:00Z", "closed": "2026-01-03T00:00:00Z"},
+            {"source": "jira", "key": "J-2", "project": "J", "type": "Bug",
+             "status": "Open", "status_category": "open",
+             "created": "2025-12-20T00:00:00Z",
+             "updated": "2025-12-20T00:00:00Z", "closed": None},
+            {"source": "jira", "key": "J-4", "project": "J", "type": "Story",
+             "status": "Done", "status_category": "done",
+             "created": "2025-12-01T00:00:00Z",
+             "updated": "2025-12-12T00:00:00Z", "closed": "2025-12-12T00:00:00Z"},
+            {"source": "jira", "key": "J-0", "project": "J", "type": "Story",
+             "status": "Open", "status_category": "open",
+             "created": "2025-12-01T00:00:00Z",
+             "updated": "2025-12-01T00:00:00Z", "closed": None},
+        ],
+        "ticket_comments": [
+            {"source": "jira", "ticket_key": "J-2", "author": "bob",
+             "created": "2026-01-06T00:00:00Z", "body": "must fix"},
+        ],
+    }
+    rep = _report(
+        tmp_path, prev_months=1,
+        months={"2025-12": ["J-0"], "2026-01": ["J-1"]},
+        github=github, jira=jira,
+    )
+    assert rep["month_keys"] == {"J-1", "J-2"}
+    tic = rep["current"]["tickets"]
+    assert tic["in_list"] == 2
+    assert tic["completion_rate"] == 0.5
+    assert rep["current"]["comments"]["counts"]["blocker"] == 1
+    assert sum(tic["difficulty_counts"].values()) == 2
+    assert set(rep["frames"]["tickets"]["key"]) == {"J-0", "J-1", "J-2", "J-4"}
+    assert rep["trend"][0]["month"] == "2025-12"
+    assert rep["trend"][0]["tickets"]["in_list"] == 2  # J-0 + J-4 (not J-6 comment-only PR)
+
+
+def test_report_supplement_key_without_ticket_record(tmp_path):
+    github = {
+        "prs": [{"source": "github", "repo": "o/r", "number": 1,
+                 "title": "J-9 fix", "branch": "b", "author": "alice",
+                 "state": "open", "created": "2026-01-05T00:00:00Z",
+                 "merged_at": None}],
+        "pr_comments": [],
+    }
+    rep = _report(tmp_path, months={"2026-01": []}, github=github)
+    assert rep["month_keys"] == {"J-9"}
+    assert rep["current"]["tickets"]["in_list"] == 1
+    assert rep["current"]["tickets"]["completion_rate"] == 0.0
