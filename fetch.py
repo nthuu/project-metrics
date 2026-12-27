@@ -228,7 +228,7 @@ def _basic_auth(user: str, secret: str) -> str:
 
 
 def fetch_github(repos, since: dt.date, until: dt.date, token: str, *,
-                 orgs=(), http=None) -> dict:
+                 orgs=(), authors=None, http=None) -> dict:
     http = http or requests.Session()
     base = "https://api.github.com"
     headers = {
@@ -236,6 +236,8 @@ def fetch_github(repos, since: dt.date, until: dt.date, token: str, *,
         "Accept": "application/vnd.github+json",
     }
     cutoff, end_excl = fetch_window(since, until)
+    if authors is not None:
+        authors = {a.casefold() for a in authors}
     prs, comments = [], []
     repo_list = list(repos or [])
     if "*" in repo_list:
@@ -263,6 +265,10 @@ def fetch_github(repos, since: dt.date, until: dt.date, token: str, *,
             if n in seen or not before_end(raw.get("created_at"), end_excl):
                 return
             seen.add(n)
+            if authors is not None:
+                login = ((raw.get("user") or {}).get("login") or "").casefold()
+                if login not in authors:
+                    return
             detail = request_json(http, f"{base}/repos/{repo}/pulls/{n}", headers=headers)
             prs.append(map_github_pr(raw, repo, detail))
             for kind, sub, extra in (
@@ -311,11 +317,22 @@ def _split_env(value: str) -> list[str]:
     return [v.strip() for v in (value or "").split(",") if v.strip()]
 
 
+def _member_ids(team_cfg: dict, kind: str) -> set[str]:
+    """Casefolded member identities (github login / azure uniqueName) of a team."""
+    return {
+        str(m[kind]).strip().casefold()
+        for m in team_cfg.get("members") or []
+        if isinstance(m, dict) and m.get(kind)
+    }
+
+
 def fetch_azure(repos, since: dt.date, until: dt.date, org: str,
-                projects, pat: str, *, http=None) -> dict:
+                projects, pat: str, *, authors=None, http=None) -> dict:
     http = http or requests.Session()
     headers = {"Authorization": _basic_auth("", pat)}
     cutoff, end_excl = fetch_window(since, until)
+    if authors is not None:
+        authors = {a.casefold() for a in authors}
     if isinstance(projects, str):
         projects = _split_env(projects)
     prs, comments = [], []
@@ -369,6 +386,10 @@ def fetch_azure(repos, since: dt.date, until: dt.date, org: str,
         while True:
             batch = payload.get("value") or []
             for raw in batch:
+                if authors is not None:
+                    creator = ((raw.get("createdBy") or {}).get("uniqueName") or "").casefold()
+                    if creator not in authors:
+                        continue
                 mapped = map_azure_pr(raw, identity)
                 closed = _parse_ts(mapped["closed_at"])
                 if mapped["state"] != "open" and closed and closed < cutoff:
@@ -585,23 +606,28 @@ def main(argv=None):
 
     def fetch_team(team, cfg):
         sources_cfg = team_sources(cfg)
+        azure_authors = _member_ids(cfg, "azure")
+        github_authors = _member_ids(cfg, "github")
         months = months_between(args.from_date, args.to_date)
         ticket_keys = set()
         for keys in ticket_keys_by_month(team, months, teams_dir=args.teams_dir).values():
             ticket_keys |= keys
         team_dir = out_dir / team
         team_dir.mkdir(parents=True, exist_ok=True)
-        log.info("team %s: sources=%s window=%s..%s keys=%d",
-                 team, ",".join(requested), args.from_date, args.to_date, len(ticket_keys))
+        log.info("team %s: sources=%s members(azure=%d,github=%d) window=%s..%s keys=%d",
+                 team, ",".join(requested), len(azure_authors), len(github_authors),
+                 args.from_date, args.to_date, len(ticket_keys))
 
         fetchers = {
             "azure": lambda: fetch_azure(
                 sources_cfg["azure_repos"], args.from_date, args.to_date,
                 env["AZURE_ORG"], _split_env(env["AZURE_PROJECT"]), env["AZURE_PAT"],
+                authors=azure_authors,
             ),
             "github": lambda: fetch_github(
                 sources_cfg["github_repos"], args.from_date, args.to_date, env["GITHUB_TOKEN"],
                 orgs=_split_env(env.get("GITHUB_ORG", "")),
+                authors=github_authors,
             ),
             "backlog": lambda: fetch_backlog(
                 sources_cfg["backlog_projects"], ticket_keys, args.from_date, args.to_date,

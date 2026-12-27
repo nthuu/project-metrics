@@ -46,7 +46,7 @@ Danh sách này là phạm vi ticket của team trong tháng và là mẫu số 
 .venv/Scripts/python fetch.py --from 2026-01-01 --to 2026-12-31
 ```
 
-Mặc định `--from` = 1/1 năm hiện tại, `--to` = hôm nay; `--sources` mặc định `azure,github,backlog,jira` (chọn ít nguồn hơn nếu cần). `--team team-a` hoặc `--team team-a,team-b` để chỉ fetch dữ liệu của các team đó (mặc định tất cả team). Mỗi team được fetch riêng, dữ liệu ghi vào `data/raw/<team>/<source>.json` (git-ignored).
+Mặc định `--from` = 1/1 năm hiện tại, `--to` = hôm nay; `--sources` mặc định `azure,github,backlog,jira` (chọn ít nguồn hơn nếu cần). `--team team-a` hoặc `--team team-a,team-b` để chỉ fetch dữ liệu của các team đó (mặc định tất cả team). Mỗi team được fetch riêng, dữ liệu ghi vào `data/raw/<team>/<source>.json` (git-ignored). PR chỉ lấy của member trong team: GitHub lọc theo `members[].github` (login), Azure lọc theo `members[].azure` (`uniqueName`), so khớp không phân biệt hoa thường; member không có định danh nguồn đó thì không lấy PR của họ. Ticket vẫn lấy từ `teams/<team>/tickets-YYYY-MM.csv` và bổ sung key trích từ PR của team như cũ.
 
 Phạm vi: item có hoạt động trong khoảng thời gian + item còn mở + mọi ticket key trong CSV tháng, kèm toàn bộ comment (pagination, retry).
 

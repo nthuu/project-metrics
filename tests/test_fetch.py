@@ -463,19 +463,20 @@ def test_main_filters_to_selected_team(tmp_path, monkeypatch):
     teams.write_text(
         "teams:\n"
         "  a:\n"
-        "    members: [{name: x}]\n"
+        "    members: [{name: x, github: gx, azure: ax@x}]\n"
         "    github: {repos: [o/a]}\n"
         "    jira: {projects: []}\n"
         "  b:\n"
-        "    members: [{name: y}]\n"
+        "    members: [{name: y, github: Gy, azure: ay@y}]\n"
         "    github: {repos: [o/b]}\n"
         "    jira: {projects: []}\n",
         encoding="utf-8",
     )
     seen = {}
 
-    def fake_github(repos, since, until, token, *, orgs=()):
+    def fake_github(repos, since, until, token, *, orgs=(), authors=None):
         seen["github"] = list(repos)
+        seen["authors"] = authors
         return {"prs": [], "pr_comments": []}
 
     monkeypatch.setattr(fetch, "fetch_github", fake_github)
@@ -485,6 +486,7 @@ def test_main_filters_to_selected_team(tmp_path, monkeypatch):
         "--teams-dir", str(tmp_path / "teams"), "--out", str(tmp_path / "raw"),
     ])
     assert seen["github"] == ["o/b"]
+    assert seen["authors"] == {"gy"}
     data = json.loads((tmp_path / "raw" / "b" / "github.json").read_text(encoding="utf-8"))
     assert data == {"prs": [], "pr_comments": []}
     assert not (tmp_path / "raw" / "a").exists()
@@ -498,15 +500,15 @@ def test_main_fetches_each_team_into_own_dir(tmp_path, monkeypatch):
     teams.write_text(
         "teams:\n"
         "  a:\n"
-        "    members: [{name: x}]\n"
+        "    members: [{name: x, github: gx}]\n"
         "    github: {repos: [o/a]}\n"
         "  b:\n"
-        "    members: [{name: y}]\n"
+        "    members: [{name: y, github: gy}]\n"
         "    github: {repos: [o/b]}\n",
         encoding="utf-8",
     )
 
-    def fake_github(repos, since, until, token, *, orgs=()):
+    def fake_github(repos, since, until, token, *, orgs=(), authors=None):
         return {"prs": [{"repo": r} for r in repos], "pr_comments": []}
 
     monkeypatch.setattr(fetch, "fetch_github", fake_github)
@@ -563,7 +565,7 @@ def test_main_supplements_ticket_keys_from_prs(tmp_path, monkeypatch):
     teams.write_text(
         "teams:\n"
         "  a:\n"
-        "    members: [{name: x}]\n"
+        "    members: [{name: x, github: alice}]\n"
         "    github: {repos: [o/r]}\n"
         "    backlog: {projects: [B]}\n"
         "    jira: {projects: [J]}\n",
@@ -576,7 +578,7 @@ def test_main_supplements_ticket_keys_from_prs(tmp_path, monkeypatch):
           "created": "2026-01-05T00:00:00Z", "merged_at": None, "state": "open"}
     seen = {}
 
-    def fake_github(repos, since, until, token, *, orgs=()):
+    def fake_github(repos, since, until, token, *, orgs=(), authors=None):
         return {"prs": [pr], "pr_comments": []}
 
     def fake_jira(projects, keys, since, until, base_url, email, token,
@@ -655,3 +657,55 @@ def test_fetch_azure_pinned_project_repo_queries_only_that_project():
     )
     assert [p["repo"] for p in out["prs"]] == ["projB/r1"]
     assert all("/projB/" in u for u in seen_urls)
+
+
+def test_fetch_github_filters_prs_by_member_authors():
+    import datetime as dt
+
+    prs = [
+        {"number": 1, "title": "a", "body": "", "head": {"ref": "b"},
+         "user": {"login": "Alice"}, "state": "open",
+         "created_at": "2026-01-02T00:00:00Z", "updated_at": "2026-01-02T00:00:00Z"},
+        {"number": 2, "title": "b", "body": "", "head": {"ref": "b"},
+         "user": {"login": "bob"}, "state": "open",
+         "created_at": "2026-01-02T00:00:00Z", "updated_at": "2026-01-02T00:00:00Z"},
+    ]
+    seen_urls = []
+
+    def handler(url, headers, params):
+        seen_urls.append(url)
+        if url.endswith("/pulls") and params.get("state") == "all":
+            return _HttpResp(200, prs)
+        if url.endswith("/pulls/1"):
+            return _HttpResp(200, {"changed_files": 1, "additions": 1,
+                                   "deletions": 0, "commits": 1})
+        return _HttpResp(200, [])
+
+    out = fetch.fetch_github(
+        ["o/r"], dt.date(2026, 1, 1), dt.date(2026, 1, 31), "tok",
+        authors={"alice"}, http=_Http(handler),
+    )
+    assert [p["number"] for p in out["prs"]] == [1]
+    assert not any(u.endswith("/pulls/2") for u in seen_urls)
+
+
+def test_fetch_azure_filters_prs_by_member_authors():
+    import datetime as dt
+
+    alice = _azure_pr_raw(12, "a")
+    bob = _azure_pr_raw(13, "b")
+    bob["createdBy"] = {"uniqueName": "bob@x"}
+    seen_urls = []
+
+    def handler(url, headers, params):
+        seen_urls.append(url)
+        if url.endswith("/pullrequests"):
+            return _HttpResp(200, {"value": [alice, bob]})
+        return _HttpResp(200, {"value": []})
+
+    out = fetch.fetch_azure(
+        ["r1"], dt.date(2026, 1, 1), dt.date(2026, 1, 31),
+        "org", "proj", "pat", authors={"ALICE@X"}, http=_Http(handler),
+    )
+    assert [p["number"] for p in out["prs"]] == [12]
+    assert not any(u.endswith("/pullrequests/13/threads") for u in seen_urls)
