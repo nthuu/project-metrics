@@ -327,6 +327,7 @@ def build_team_report(
         "trend": trend,
         "retro": _retro_points(current, prev),
         "examples": _examples(pr_comments, ticket_comments, s, e),
+        "month_keys": month_keys.get(year_month, set()),
         "frames": {
             "tickets": tickets,
             "prs": prs,

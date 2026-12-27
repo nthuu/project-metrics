@@ -37,9 +37,13 @@ def test_demo_data_runs_full_pipeline(tmp_path):
             )
             seen_labels |= {k for k, v in rep["current"]["comments"]["counts"].items() if v > 0}
             assert rep["current"]["tickets"]["in_list"] > 0
-        write_processed_csvs(rep, tmp_path / "processed")
-        html_path = write_html_report(rep, tmp_path / "reports")
-        assert html_path.exists()
-        assert "http://" not in html_path.read_text(encoding="utf-8")
+            write_processed_csvs(rep, tmp_path / "processed" / team / ym)
+            html_path = write_html_report(
+                rep, tmp_path / "reports" / team, filename=f"{team}-{ym}.html",
+            )
+            assert html_path.exists()
+            text = html_path.read_text(encoding="utf-8")
+            assert "http://" not in text
+            assert "<script>alert(1)</script>" not in text
 
-    assert seen_labels >= set(LABELS[:-1])  # cả 6 nhãn có nghĩa được sinh
+    assert seen_labels == set(LABELS)  # đủ 7 nhãn kể cả unclassified

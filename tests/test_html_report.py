@@ -37,6 +37,7 @@ def test_write_html_report_self_contained(tmp_path):
     assert "<svg" in html
     assert "http://" not in html and "https://" not in html
     assert "<script src" not in html and "<link" not in html
+    assert "parseFloat" not in html
     for anchor in ('id="overview"', 'id="pr"', 'id="comments"',
                    'id="tickets"', 'id="trend"', 'id="retro"', 'id="detail"'):
         assert anchor in html
@@ -72,3 +73,38 @@ def test_html_report_handles_missing_values(tmp_path):
     assert "—" in html
     assert ">None<" not in html and ">nan<" not in html
     assert "Chưa có dữ liệu" in html
+
+
+def test_detail_tables_scoped_to_report_month(tmp_path):
+    github = {
+        "prs": [
+            {"source": "github", "repo": "o/r", "number": 1, "title": "JanPR",
+             "branch": "j-1", "author": "alice", "state": "closed",
+             "created": "2026-01-05T00:00:00Z", "merged_at": "2026-01-06T00:00:00Z"},
+            {"source": "github", "repo": "o/r", "number": 2, "title": "FebPR",
+             "branch": "j-2", "author": "alice", "state": "closed",
+             "created": "2026-02-05T00:00:00Z", "merged_at": "2026-02-06T00:00:00Z"},
+        ],
+        "pr_comments": [],
+    }
+    jira = {
+        "tickets": [
+            {"source": "jira", "key": "J-1", "project": "J", "type": "Story",
+             "title": "Jan ticket", "status": "Done", "status_category": "done",
+             "created": "2026-01-01T00:00:00Z", "updated": "2026-01-03T00:00:00Z",
+             "closed": "2026-01-03T00:00:00Z"},
+            {"source": "jira", "key": "J-2", "project": "J", "type": "Story",
+             "title": "Feb ticket", "status": "Done", "status_category": "done",
+             "created": "2026-02-01T00:00:00Z", "updated": "2026-02-03T00:00:00Z",
+             "closed": "2026-02-03T00:00:00Z"},
+        ],
+        "ticket_comments": [],
+    }
+    rep = _report(
+        tmp_path, month="2026-02",
+        months={"2026-01": ["J-1"], "2026-02": ["J-2"]},
+        github=github, jira=jira,
+    )
+    html = write_html_report(rep, tmp_path / "reports").read_text(encoding="utf-8")
+    assert "J-2" in html and "FebPR" in html
+    assert "J-1" not in html and "JanPR" not in html

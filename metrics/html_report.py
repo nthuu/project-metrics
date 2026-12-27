@@ -174,6 +174,11 @@ def _kpi(label: str, value) -> str:
     )
 
 
+def _month_bounds(year_month: str) -> tuple[pd.Timestamp, pd.Timestamp]:
+    start = pd.Timestamp(f"{year_month}-01", tz="UTC")
+    return start, start + pd.offsets.MonthBegin(1)
+
+
 def _render_html(report: dict) -> str:
     team = report.get("team", "")
     month = report.get("month", "")
@@ -262,12 +267,26 @@ def _render_html(report: dict) -> str:
         "cần team kiểm chứng lại trước khi kết luận.</p>"
     )
 
+    ticket_frame = frames.get("tickets")
+    month_keys = report.get("month_keys")
+    if month_keys is not None and ticket_frame is not None and not ticket_frame.empty:
+        ticket_frame = ticket_frame[ticket_frame["key"].isin(set(month_keys))]
+
+    pr_frame = frames.get("prs")
+    if pr_frame is not None and not pr_frame.empty:
+        start, end = _month_bounds(month)
+        created = pd.to_datetime(pr_frame["created"], utc=True)
+        merged = pd.to_datetime(pr_frame["merged_at"], utc=True)
+        pr_frame = pr_frame[
+            ((created >= start) & (created < end)) | ((merged >= start) & (merged < end))
+        ]
+
     ticket_rows = _frame_rows(
-        frames.get("tickets"),
+        ticket_frame,
         ["key", "type", "status", "points", "difficulty_level", "difficulty_score", "closed"],
     )
     pr_rows = _frame_rows(
-        frames.get("prs"),
+        pr_frame,
         ["repo", "number", "title", "state", "created", "merged_at", "ticket_keys"],
     )
 
@@ -414,8 +433,10 @@ document.querySelectorAll("table.filter-table").forEach(function (table) {{
       rows.sort(function (a, b) {{
         var x = (a.children[idx] || {{}}).textContent || "";
         var y = (b.children[idx] || {{}}).textContent || "";
-        var nx = parseFloat(x), ny = parseFloat(y);
-        if (!isNaN(nx) && !isNaN(ny)) return asc ? nx - ny : ny - nx;
+        var sx = x.trim(), sy = y.trim();
+        var nx = sx !== "" && !isNaN(Number(sx)) ? Number(sx) : null;
+        var ny = sy !== "" && !isNaN(Number(sy)) ? Number(sy) : null;
+        if (nx !== null && ny !== null) return asc ? nx - ny : ny - nx;
         return asc ? x.localeCompare(y) : y.localeCompare(x);
       }});
       rows.forEach(function (tr) {{ tbody.appendChild(tr); }});
