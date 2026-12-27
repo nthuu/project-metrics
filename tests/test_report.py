@@ -268,3 +268,49 @@ def test_report_trend_and_retro(tmp_path):
     assert "blocker/major" in text
     assert "merge PR" in text
     assert "chưa phân loại" not in text
+
+
+def test_report_repeated_comments(tmp_path):
+    github = {
+        "prs": [
+            {"source": "github", "repo": "o/r", "number": 1, "title": "a",
+             "branch": "a", "author": "alice", "created": "2026-01-02T00:00:00Z",
+             "state": "open"},
+            {"source": "github", "repo": "o/r", "number": 2, "title": "b",
+             "branch": "b", "author": "alice", "created": "2026-01-03T00:00:00Z",
+             "state": "open"},
+        ],
+        "pr_comments": [
+            {"source": "github", "repo": "o/r", "pr_number": 1, "kind": "review_comment",
+             "author": "bob", "created": "2026-01-02T01:00:00Z", "body": "must fix"},
+            {"source": "github", "repo": "o/r", "pr_number": 2, "kind": "review_comment",
+             "author": "bob", "created": "2026-01-03T01:00:00Z", "body": "Must  Fix"},
+            {"source": "github", "repo": "o/r", "pr_number": 2, "kind": "review_comment",
+             "author": "bob", "created": "2026-01-03T02:00:00Z", "body": "LGTM"},
+            {"source": "github", "repo": "o/r", "pr_number": 1, "kind": "review_comment",
+             "author": "dependabot[bot]", "created": "2026-01-02T03:00:00Z",
+             "body": "must fix"},
+            {"source": "github", "repo": "o/r", "pr_number": 1, "kind": "review_comment",
+             "author": "bob", "created": "2026-01-02T04:00:00Z", "body": ""},
+            {"source": "github", "repo": "o/r", "pr_number": 1, "kind": "review_comment",
+             "author": "bob", "created": "2026-02-01T00:00:00Z", "body": "must fix"},
+        ],
+    }
+    jira = {
+        "tickets": [{"source": "jira", "key": "J-1", "project": "J", "type": "Story",
+                     "status": "Open", "status_category": "open",
+                     "created": "2026-01-01T00:00:00Z",
+                     "updated": "2026-01-01T00:00:00Z", "closed": None}],
+        "ticket_comments": [
+            {"source": "jira", "ticket_key": "J-1", "author": "alice",
+             "created": "2026-01-02T05:00:00Z", "body": "must fix"},
+        ],
+    }
+    rep = _report(tmp_path, months={"2026-01": ["J-1"]}, github=github, jira=jira)
+    rep_c = rep["repeated"]
+    assert rep_c["group_count"] == 1 and rep_c["comment_count"] == 3
+    item = rep_c["items"][0]
+    assert item["label"] == "blocker"
+    assert item["count"] == 3
+    assert item["pr_count"] == 2 and item["ticket_count"] == 1
+    assert item["body"].casefold() == "must fix"

@@ -256,6 +256,40 @@ def _examples(pr_comments, ticket_comments, start, end, limit=2, max_len=160) ->
     return out
 
 
+def _repeated_comments(pr_comments, ticket_comments, start, end,
+                       min_count: int = 2, limit: int = 10) -> dict:
+    groups = {}
+    for kind, df in (("pr", pr_comments), ("ticket", ticket_comments)):
+        if df is None or df.empty:
+            continue
+        mask = (
+            df["label"].notna()
+            & df["created"].notna()
+            & (df["created"] >= start)
+            & (df["created"] < end)
+        )
+        for _, row in df[mask].iterrows():
+            text = " ".join(str(row["body"] or "").split())
+            key = text.casefold()
+            if not key:
+                continue
+            g = groups.get(key)
+            if g is None:
+                g = {"body": text, "label": row["label"], "count": 0,
+                     "pr_count": 0, "ticket_count": 0}
+                groups[key] = g
+            g["count"] += 1
+            g[f"{kind}_count"] += 1
+    dup = [g for g in groups.values() if g["count"] >= min_count]
+    dup.sort(key=lambda g: (-g["count"], g["body"].casefold()))
+    return {
+        "items": dup[:limit],
+        "comment_count": sum(g["count"] for g in dup),
+        "group_count": len(dup),
+        "min_count": min_count,
+    }
+
+
 def build_team_report(
     team: str,
     year_month: str,
@@ -327,6 +361,7 @@ def build_team_report(
         "trend": trend,
         "retro": _retro_points(current, prev),
         "examples": _examples(pr_comments, ticket_comments, s, e),
+        "repeated": _repeated_comments(pr_comments, ticket_comments, s, e),
         "month_keys": month_keys.get(year_month, set()),
         "frames": {
             "tickets": tickets,

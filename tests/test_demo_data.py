@@ -37,6 +37,7 @@ def test_demo_data_runs_full_pipeline(tmp_path):
             )
             seen_labels |= {k for k, v in rep["current"]["comments"]["counts"].items() if v > 0}
             assert rep["current"]["tickets"]["in_list"] > 0
+            assert rep["repeated"]["group_count"] >= 1
             write_processed_csvs(rep, tmp_path / "processed" / team / ym)
             html_path = write_html_report(
                 rep, tmp_path / "reports" / team, filename=f"{team}-{ym}.html",

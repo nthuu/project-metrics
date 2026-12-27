@@ -38,7 +38,7 @@ def test_write_html_report_self_contained(tmp_path):
     assert "http://" not in html and "https://" not in html
     assert "<script src" not in html and "<link" not in html
     assert "parseFloat" not in html
-    for anchor in ('id="overview"', 'id="pr"', 'id="comments"',
+    for anchor in ('id="overview"', 'id="pr"', 'id="comments"', 'id="repeated"',
                    'id="tickets"', 'id="trend"', 'id="retro"', 'id="detail"'):
         assert anchor in html
 
@@ -73,6 +73,7 @@ def test_html_report_handles_missing_values(tmp_path):
     assert "—" in html
     assert ">None<" not in html and ">nan<" not in html
     assert "Chưa có dữ liệu" in html
+    assert "Chưa có comment lặp lại" in html
 
 
 def test_detail_tables_scoped_to_report_month(tmp_path):
@@ -108,3 +109,40 @@ def test_detail_tables_scoped_to_report_month(tmp_path):
     html = write_html_report(rep, tmp_path / "reports").read_text(encoding="utf-8")
     assert "J-2" in html and "FebPR" in html
     assert "J-1" not in html and "JanPR" not in html
+
+
+def test_language_switch_defaults_to_vietnamese(tmp_path):
+    rep = _report(tmp_path, months={"2026-01": ["J-1"]})
+    html = write_html_report(rep, tmp_path / "reports").read_text(encoding="utf-8")
+    assert '<html lang="vi"' in html
+    assert 'class="lang-btn" data-lang="vi" aria-pressed="true"' in html
+    assert 'class="lang-btn" data-lang="en" aria-pressed="false"' in html
+    assert 'data-i18n="sec.overview"' in html
+    assert "Tổng quan" in html
+    assert "No data yet" in html  # EN dictionary embedded, VI remains default markup
+    assert "report-lang" in html
+
+
+def test_html_report_shows_repeated_comments(tmp_path):
+    github = {
+        "prs": [
+            {"source": "github", "repo": "o/r", "number": 1, "title": "a",
+             "branch": "a", "author": "alice", "created": "2026-01-02T00:00:00Z",
+             "state": "open"},
+            {"source": "github", "repo": "o/r", "number": 2, "title": "b",
+             "branch": "b", "author": "alice", "created": "2026-01-03T00:00:00Z",
+             "state": "open"},
+        ],
+        "pr_comments": [
+            {"source": "github", "repo": "o/r", "pr_number": 1, "kind": "review_comment",
+             "author": "bob", "created": "2026-01-02T01:00:00Z", "body": "must fix"},
+            {"source": "github", "repo": "o/r", "pr_number": 2, "kind": "review_comment",
+             "author": "bob", "created": "2026-01-03T01:00:00Z", "body": "must fix"},
+        ],
+    }
+    rep = _report(tmp_path, months={"2026-01": []}, github=github)
+    html = write_html_report(rep, tmp_path / "reports").read_text(encoding="utf-8")
+    assert 'id="repeated"' in html
+    assert "×2" in html
+    assert "must fix" in html
+    assert "nhóm lặp lại" in html

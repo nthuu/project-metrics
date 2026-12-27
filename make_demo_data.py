@@ -174,6 +174,7 @@ def generate_demo_data(
                 return comment_queue.pop(0) if comment_queue else rng.choice(COMMENT_POOL)
 
             n_prs = rng.randint(2, 4)
+            first_body = None
             for p in range(n_prs):
                 source = "github" if p % 2 == 0 else "azure"
                 pr_num[source] += 1
@@ -221,11 +222,17 @@ def generate_demo_data(
                         "body": body,
                     })
 
-                for _ in range(rng.randint(1, 4)):
+                for ci in range(rng.randint(1, 4)):
+                    if ci == 0 and first_body is not None:
+                        body = first_body
+                    else:
+                        body = next_body()
+                        if first_body is None:
+                            first_body = body
                     when = min(created + dt.timedelta(hours=rng.randint(1, 30)),
                                end - dt.timedelta(hours=1))
                     add_pr_comment(rng.choice(members), "review_comment", when,
-                                   next_body(), "src/demo.py")
+                                   body, "src/demo.py")
                 if p == 0 and source == "github":
                     add_pr_comment("dependabot[bot]", "review_comment",
                                    created + dt.timedelta(hours=1), "bug: bumped dependency",
