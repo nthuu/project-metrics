@@ -375,8 +375,11 @@ def _svg_line(months: list[str], values: list, width: int = 720, height: int = 2
     step = max(1, n // 6)
     for i, m in enumerate(months):
         if i % step == 0 or i == n - 1:
+            last_tick = i == n - 1 and n > 1
+            tx = width - right if last_tick else x_at(i)
+            anchor = "end" if last_tick else "middle"
             parts.append(
-                f'<text x="{x_at(i):.1f}" y="{height - 8}" text-anchor="middle" '
+                f'<text x="{tx:.1f}" y="{height - 8}" text-anchor="{anchor}" '
                 f'class="svg-label">{_esc(m)}</text>'
             )
     data_summary = ", ".join(

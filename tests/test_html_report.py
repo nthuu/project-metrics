@@ -158,6 +158,21 @@ def test_html_report_accessible_controls_and_percentages(tmp_path):
     assert "No matching rows" in html
 
 
+def test_trend_chart_axis_label_not_clipped():
+    import re
+
+    from metrics.html_report import _svg_line
+
+    svg = _svg_line(["2026-11", "2026-12"], [0.1, 0.2])
+    tick = re.findall(
+        r'<text x="([^"]+)" y="[^"]+" text-anchor="([^"]+)" class="svg-label">2026-12</text>',
+        svg,
+    )
+    assert tick == [("702.0", "end")]
+    single = _svg_line(["2026-12"], [0.1])
+    assert 'text-anchor="middle" class="svg-label">2026-12<' in single
+
+
 def test_html_report_shows_repeated_comments(tmp_path):
     github = {
         "prs": [
