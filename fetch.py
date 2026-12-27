@@ -587,9 +587,12 @@ def main(argv=None):
     pr_data = {name: run(name) for name in pr_names}
     if ticket_names:
         cutoff, end_excl = fetch_window(args.from_date, args.to_date)
-        project_keys = sorted(
-            set(sources_cfg["backlog_projects"]) | set(sources_cfg["jira_projects"])
-        )
+        project_keys = set()
+        if "backlog" in ticket_names:
+            project_keys |= set(sources_cfg["backlog_projects"])
+        if "jira" in ticket_names:
+            project_keys |= set(sources_cfg["jira_projects"])
+        project_keys = sorted(project_keys)
         for data in pr_data.values():
             ticket_keys |= _pr_ticket_keys(
                 data.get("prs") or [], project_keys, cutoff, end_excl,

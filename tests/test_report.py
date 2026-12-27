@@ -371,6 +371,15 @@ def test_report_supplements_tickets_from_active_prs(tmp_path):
             {"source": "github", "repo": "o/r", "number": 5, "title": "J-6 old",
              "branch": "j-6", "author": "alice", "state": "open",
              "created": "2025-11-15T00:00:00Z", "merged_at": None},
+            {"source": "github", "repo": "o/r", "number": 6, "title": "J-7 start",
+             "branch": "j-7", "author": "alice", "state": "open",
+             "created": "2026-01-01T00:00:00Z", "merged_at": None},
+            {"source": "github", "repo": "o/r", "number": 7, "title": "J-8 end",
+             "branch": "j-8", "author": "alice", "state": "open",
+             "created": "2026-02-01T00:00:00Z", "merged_at": None},
+            {"source": "github", "repo": "o/r", "number": 8, "title": "J-3 merge start",
+             "branch": "j-3", "author": "alice", "state": "closed",
+             "created": "2025-11-30T00:00:00Z", "merged_at": "2026-01-01T00:00:00Z"},
         ],
         "pr_comments": [
             {"source": "github", "repo": "o/r", "pr_number": 5, "kind": "review_comment",
@@ -406,10 +415,11 @@ def test_report_supplements_tickets_from_active_prs(tmp_path):
         months={"2025-12": ["J-0"], "2026-01": ["J-1"]},
         github=github, jira=jira,
     )
-    assert rep["month_keys"] == {"J-1", "J-2"}
+    assert rep["month_keys"] == {"J-1", "J-2", "J-7", "J-3"}
+    assert "J-8" not in rep["month_keys"]
     tic = rep["current"]["tickets"]
-    assert tic["in_list"] == 2
-    assert tic["completion_rate"] == 0.5
+    assert tic["in_list"] == 4
+    assert tic["completion_rate"] == 0.25
     assert rep["current"]["comments"]["counts"]["blocker"] == 1
     assert sum(tic["difficulty_counts"].values()) == 2
     assert set(rep["frames"]["tickets"]["key"]) == {"J-0", "J-1", "J-2", "J-4"}

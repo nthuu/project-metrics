@@ -533,13 +533,14 @@ def test_main_supplements_ticket_keys_from_prs(tmp_path, monkeypatch):
         "  a:\n"
         "    members: [{name: x}]\n"
         "    github: {repos: [o/r]}\n"
+        "    backlog: {projects: [B]}\n"
         "    jira: {projects: [J]}\n",
         encoding="utf-8",
     )
     tdir = tmp_path / "teams" / "a"
     tdir.mkdir(parents=True)
     (tdir / "tickets-2026-01.csv").write_text("key\nJ-1\n", encoding="utf-8")
-    pr = {"number": 1, "title": "Fix J-9", "description": "", "branch": "b",
+    pr = {"number": 1, "title": "Fix J-9 B-5", "description": "", "branch": "b",
           "created": "2026-01-05T00:00:00Z", "merged_at": None, "state": "open"}
     seen = {}
 
