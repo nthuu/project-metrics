@@ -128,6 +128,9 @@ EN = {
     "chart.trend.merge.aria": "Monthly median PR merge time in hours: {data}",
     "chart.scroll.aria": "Scrollable chart",
     "chart.hint": "Scroll sideways to see the full chart",
+    "theme.group": "Theme",
+    "theme.light": "Light",
+    "theme.dark": "Dark",
 }
 
 RETRO_EN = {
@@ -546,7 +549,16 @@ def _render_html(report: dict) -> str:
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>Biên bản retro: {_esc(team)}, tháng {_esc(month)}</title>
+<script>
+try {{
+  var savedTheme = localStorage.getItem("report-theme");
+  if (savedTheme === "dark" || savedTheme === "light") {{
+    document.documentElement.dataset.theme = savedTheme;
+  }}
+}} catch (e) {{}}
+</script>
 <style>
 /* Báo cáo retro — phiếu QC / sổ tay kỹ sư.
  * Palette OKLCH: giấy xanh xám, mực xanh đen, đỏ bút chì (alert), xanh dương (link/chart).
@@ -565,8 +577,18 @@ def _render_html(report: dict) -> str:
   --sans: "Segoe UI", "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP",
           system-ui, sans-serif;
 }}
+:root[data-theme="dark"] {{
+  color-scheme: dark;
+  --paper: oklch(18.6% 0.013 233.5);
+  --sheet: oklch(23.6% 0.021 236.7);
+  --ink: oklch(94.0% 0.009 161.3);
+  --ink-soft: oklch(70.4% 0.020 218.5);
+  --rule: oklch(52.8% 0.025 230.0);
+  --red: oklch(66.3% 0.155 28.6);
+  --blue: oklch(70.8% 0.095 239.4);
+}}
 @media (prefers-color-scheme: dark) {{
-  :root {{
+  :root:not([data-theme="light"]) {{
     color-scheme: dark;
     --paper: oklch(18.6% 0.013 233.5);
     --sheet: oklch(23.6% 0.021 236.7);
@@ -638,11 +660,17 @@ a:focus-visible, input:focus-visible, th:focus-visible, button:focus-visible {{
   border-left: 1px solid var(--rule);
   padding-left: 28px;
 }}
-.lang-switch {{
+.meta-tools {{
   display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
   margin-left: auto;
 }}
-.lang-btn {{
+.lang-switch, .theme-switch {{
+  display: inline-flex;
+}}
+.lang-btn, .theme-btn {{
   font-family: var(--serif);
   font-size: 12px;
   padding: 2px 10px 3px;
@@ -651,14 +679,14 @@ a:focus-visible, input:focus-visible, th:focus-visible, button:focus-visible {{
   border: 1px solid var(--rule);
   cursor: pointer;
 }}
-.lang-btn:hover {{
+.lang-btn:hover, .theme-btn:hover {{
   color: var(--ink);
   background: var(--paper);
 }}
-.lang-btn:active {{ background: var(--rule); color: var(--ink); }}
-.lang-btn:disabled {{ opacity: .55; cursor: not-allowed; }}
-.lang-btn + .lang-btn {{ border-left: 0; }}
-.lang-btn[aria-pressed="true"] {{
+.lang-btn:active, .theme-btn:active {{ background: var(--rule); color: var(--ink); }}
+.lang-btn:disabled, .theme-btn:disabled {{ opacity: .55; cursor: not-allowed; }}
+.lang-btn + .lang-btn, .theme-btn + .theme-btn {{ border-left: 0; }}
+.lang-btn[aria-pressed="true"], .theme-btn[aria-pressed="true"] {{
   color: var(--ink);
   font-weight: 600;
   border-color: var(--ink-soft);
@@ -1106,7 +1134,7 @@ figcaption + .chart {{ margin-top: 4px; }}
   .split {{ grid-template-columns: minmax(0, 1fr); gap: 8px; }}
   .quote {{ grid-template-columns: 1fr; gap: 4px; }}
   .repeat {{ grid-template-columns: 44px minmax(0, 1fr); gap: 10px; }}
-  .lang-btn {{
+  .lang-btn, .theme-btn {{
     display: inline-flex;
     align-items: center;
     min-height: 44px;
@@ -1135,10 +1163,16 @@ figcaption + .chart {{ margin-top: 4px; }}
       <span>{_t("meta.report", "Báo cáo chất lượng team")}</span>
       <span>{_t("meta.month", vi_month, month=month)}</span>
       <span>{_t("meta.created", vi_created, date=generated)}</span>
-      <span class="lang-switch" role="group" aria-label="Ngôn ngữ / Language">
-        <button type="button" class="lang-btn" data-lang="vi" aria-pressed="true">Tiếng Việt</button>
-        <button type="button" class="lang-btn" data-lang="en" aria-pressed="false">English</button>
-      </span>
+      <div class="meta-tools">
+        <span class="lang-switch" role="group" aria-label="Ngôn ngữ / Language">
+          <button type="button" class="lang-btn" data-lang="vi" aria-pressed="true">Tiếng Việt</button>
+          <button type="button" class="lang-btn" data-lang="en" aria-pressed="false">English</button>
+        </span>
+        <span class="theme-switch" role="group" aria-label="Chủ đề" data-i18n-aria="theme.group">
+          <button type="button" class="theme-btn" data-theme-choice="light" aria-pressed="true" data-i18n="theme.light">Sáng</button>
+          <button type="button" class="theme-btn" data-theme-choice="dark" aria-pressed="false" data-i18n="theme.dark">Tối</button>
+        </span>
+      </div>
     </div>
     <h1>{_esc(team)}</h1>
     <p class="standfirst">{_t("standfirst", "Báo cáo gộp theo team, không đánh giá cá nhân. Comment được phân loại bằng keyword và độ khó ticket là heuristic — nên đối chiếu lại khi họp retro.")}</p>
@@ -1416,6 +1450,35 @@ document.querySelectorAll("table.filter-table").forEach(function (table) {{
   try {{
     if (localStorage.getItem("report-lang") === "en") applyLang("en");
   }} catch (e) {{}}
+}})();
+</script>
+<script>
+(function () {{
+  var root = document.documentElement;
+  var darkQuery = null;
+  try {{ darkQuery = window.matchMedia("(prefers-color-scheme: dark)"); }} catch (e) {{}}
+  function current() {{
+    var t = root.dataset.theme;
+    if (t === "dark" || t === "light") return t;
+    return darkQuery && darkQuery.matches ? "dark" : "light";
+  }}
+  function sync() {{
+    var active = current();
+    document.querySelectorAll(".theme-btn").forEach(function (btn) {{
+      btn.setAttribute("aria-pressed", btn.dataset.themeChoice === active ? "true" : "false");
+    }});
+  }}
+  document.querySelectorAll(".theme-btn").forEach(function (btn) {{
+    btn.addEventListener("click", function () {{
+      root.dataset.theme = btn.dataset.themeChoice;
+      try {{ localStorage.setItem("report-theme", btn.dataset.themeChoice); }} catch (e) {{}}
+      sync();
+    }});
+  }});
+  if (darkQuery) {{
+    try {{ darkQuery.addEventListener("change", sync); }} catch (e) {{}}
+  }}
+  sync();
 }})();
 </script>
 </body>

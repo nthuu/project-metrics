@@ -158,6 +158,19 @@ def test_html_report_accessible_controls_and_percentages(tmp_path):
     assert "No matching rows" in html
 
 
+def test_html_report_theme_toggle(tmp_path):
+    rep = _report(tmp_path, months={"2026-01": ["J-1"]})
+    html = write_html_report(rep, tmp_path / "reports").read_text(encoding="utf-8")
+    assert 'data-theme-choice="light"' in html
+    assert 'data-theme-choice="dark"' in html
+    assert 'data-i18n="theme.dark"' in html and "theme.dark" in html
+    assert 'data-i18n-aria="theme.group"' in html
+    assert "report-theme" in html
+    assert ':root[data-theme="dark"]' in html
+    assert ':root:not([data-theme="light"])' in html
+    assert '<meta name="color-scheme" content="light dark">' in html
+
+
 def test_trend_chart_axis_label_not_clipped():
     import re
 
