@@ -24,8 +24,11 @@ PROCESSED_FILES = {
 
 def _matches_azure_repo(series: pd.Series, selectors) -> pd.Series:
     """Azure repo identity is `project/repo`. A bare selector (`repo`) matches any
-    project's repo of that name; a pinned selector (`project/repo`) matches exactly."""
+    project's repo of that name; a pinned selector (`project/repo`) matches exactly;
+    `*` matches every Azure repo."""
     sel = set(selectors)
+    if "*" in sel:
+        return pd.Series(True, index=series.index)
     hit = series.isin(sel)
     bare = {s for s in sel if "/" not in s}
     if bare:

@@ -52,7 +52,11 @@ def list_teams(path="teams.yml") -> list[str]:
 def team_sources(team_cfg: dict) -> dict:
     out = {}
     for kind, (field, out_key) in SOURCE_KEYS.items():
-        out[out_key] = sorted((team_cfg.get(kind) or {}).get(field) or [])
+        section = team_cfg.get(kind)
+        values = sorted((section or {}).get(field) or [])
+        if kind == "azure" and section is not None and not values:
+            values = ["*"]  # all repos in each AZURE_PROJECT
+        out[out_key] = values
     return out
 
 

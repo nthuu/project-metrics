@@ -6,7 +6,7 @@ from metrics.report import build_team_report, write_processed_csvs
 
 
 def _ylist(xs):
-    return "[" + ", ".join(xs) + "]"
+    return "[" + ", ".join(f'"{x}"' for x in xs) + "]"
 
 
 def _setup(
@@ -332,3 +332,6 @@ def test_report_azure_repo_identity_scoped_by_project(tmp_path):
     assert pinned["current"]["pr"]["opened"] == 1
     bare = _report(tmp_path / "b", azure_repos=("r1",), azure=azure)
     assert bare["current"]["pr"]["opened"] == 3
+    (tmp_path / "c").mkdir()
+    wild = _report(tmp_path / "c", azure_repos=("*",), azure=azure)
+    assert wild["current"]["pr"]["opened"] == 3

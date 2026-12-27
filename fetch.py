@@ -291,12 +291,34 @@ def fetch_azure(repos, since: dt.date, until: dt.date, org: str,
         projects = _split_env(projects)
     prs, comments = [], []
     targets = []
-    for spec in repos:
+    if not repos or "*" in repos:
+        # default: every repo in each project
+        for project in projects:
+            try:
+                payload = request_json(
+                    http,
+                    f"https://dev.azure.com/{org}/{project}/_apis/git/repositories",
+                    headers=headers, params={"api-version": "7.1"},
+                )
+            except requests.HTTPError as exc:
+                resp = getattr(exc, "response", None)
+                if resp is not None and resp.status_code == 404:
+                    continue
+                raise
+            for item in payload.get("value") or []:
+                name = item.get("name")
+                if name and not item.get("isDisabled"):
+                    targets.append((project, name))
+    for spec in repos or []:
+        if spec == "*":
+            continue
         if "/" in spec:
             project, repo = spec.split("/", 1)
             targets.append((project, repo))
         else:
             targets.extend((project, spec) for project in projects)
+    seen_targets = set()
+    targets = [t for t in targets if not (t in seen_targets or seen_targets.add(t))]
     for project, repo in targets:
         identity = f"{project}/{repo}"
         base = f"https://dev.azure.com/{org}/{project}/_apis/git/repositories/{repo}"
@@ -462,7 +484,9 @@ def fetch_jira(projects, keys, since: dt.date, until: dt.date, base_url: str, em
 
 def main(argv=None):
     today = dt.date.today()
-    parser = argparse.ArgumentParser(description="Fetch PRs and tickets into data/raw/*.json")
+    parser = argparse.ArgumentParser(
+        description="Fetch PRs and tickets into data/raw/*.json", allow_abbrev=False,
+    )
     parser.add_argument("--from", dest="from_date", type=dt.date.fromisoformat,
                         default=dt.date(today.year, 1, 1))
     parser.add_argument("--to", dest="to_date", type=dt.date.fromisoformat, default=today)
@@ -470,9 +494,17 @@ def main(argv=None):
     parser.add_argument("--out", default="data/raw")
     parser.add_argument("--teams", default="teams.yml")
     parser.add_argument("--teams-dir", default="teams")
+    parser.add_argument("--team", default=None,
+                        help="Comma-separated team names to fetch (default: all teams)")
     args = parser.parse_args(argv)
 
     teams = load_teams(args.teams)
+    if args.team:
+        wanted = _split_env(args.team)
+        unknown = [t for t in wanted if t not in teams]
+        if unknown:
+            parser.error(f"unknown team(s): {', '.join(unknown)}")
+        teams = {name: teams[name] for name in wanted}
     sources_cfg = unique_sources(teams)
     months = months_between(args.from_date, args.to_date)
     ticket_keys = set()

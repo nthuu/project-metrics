@@ -381,6 +381,78 @@ def test_fetch_azure_multiple_projects_skips_missing_repo():
     assert any("/projB/" in u for u in seen_urls)
 
 
+def test_fetch_azure_default_fetches_all_repos_in_each_project():
+    import datetime as dt
+
+    def handler(url, headers, params):
+        if url.endswith("/_apis/git/repositories"):
+            if "/projA/" in url:
+                return _HttpResp(200, {"value": [
+                    {"name": "r1"}, {"name": "r2"}, {"name": "off", "isDisabled": True},
+                ]})
+            return _HttpResp(200, {"value": [{"name": "r2"}]})
+        if url.endswith("/pullrequests"):
+            return _HttpResp(200, {"value": [_azure_pr_raw(1, "t")]})
+        if url.endswith("/threads"):
+            return _HttpResp(200, {"value": []})
+        return _HttpResp(200, {})
+
+    for repos in ([], ["*"]):
+        out = fetch.fetch_azure(
+            repos, dt.date(2026, 1, 1), dt.date(2026, 1, 31),
+            "org", ["projA", "projB"], "pat", http=_Http(handler),
+        )
+        assert sorted(p["repo"] for p in out["prs"]) == [
+            "projA/r1", "projA/r2", "projB/r2",
+        ]
+
+
+def test_main_filters_to_selected_team(tmp_path, monkeypatch):
+    import json
+
+    teams = tmp_path / "teams.yml"
+    teams.write_text(
+        "teams:\n"
+        "  a:\n"
+        "    members: [{name: x}]\n"
+        "    github: {repos: [o/a]}\n"
+        "    jira: {projects: []}\n"
+        "  b:\n"
+        "    members: [{name: y}]\n"
+        "    github: {repos: [o/b]}\n"
+        "    jira: {projects: []}\n",
+        encoding="utf-8",
+    )
+    seen = {}
+
+    def fake_github(repos, since, until, token):
+        seen["github"] = list(repos)
+        return {"prs": [], "pr_comments": []}
+
+    monkeypatch.setattr(fetch, "fetch_github", fake_github)
+    monkeypatch.setenv("GITHUB_TOKEN", "tok")
+    fetch.main([
+        "--team", "b", "--sources", "github", "--teams", str(teams),
+        "--teams-dir", str(tmp_path / "teams"), "--out", str(tmp_path / "raw"),
+    ])
+    assert seen["github"] == ["o/b"]
+    data = json.loads((tmp_path / "raw" / "github.json").read_text(encoding="utf-8"))
+    assert data == {"prs": [], "pr_comments": []}
+
+
+def test_main_unknown_team_exits(tmp_path):
+    import pytest
+
+    teams = tmp_path / "teams.yml"
+    teams.write_text(
+        "teams:\n  a:\n    members: [{name: x}]\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(SystemExit):
+        fetch.main(["--team", "nope", "--teams", str(teams), "--sources", "github",
+                    "--out", str(tmp_path / "raw")])
+
+
 def _azure_pr_raw(number, title):
     return {
         "pullRequestId": number, "title": title, "description": "d",

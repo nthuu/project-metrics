@@ -17,6 +17,8 @@ Fetch data (writes `data/raw/<source>.json`, git-ignored; defaults `--from` Jan 
 
 ```bash
 .venv/Scripts/python fetch.py --from 2026-01-01 --to 2026-12-31 --sources azure,github,backlog,jira
+# restrict to one or more teams (comma-separated):
+.venv/Scripts/python fetch.py --team team-a,team-b --sources github,jira
 ```
 
 Generate report (defaults: team = first in `teams.yml`, month = current, dirs from env `DATA_DIR`/`TEAMS_PATH`/`TEAMS_DIR`/`PROCESSED_DIR`/`REPORTS_DIR` at repo defaults):
@@ -46,7 +48,7 @@ Key rules that span files:
 - **Team scope** lives in `teams.yml` (members, Azure/GitHub repos, Backlog/Jira projects). Team ticket scope is **only** keys in `teams/<team>/tickets-YYYY-MM.csv` (column `key`) — every ticket metric (closed, open-too-long, difficulty, lead time) is scoped to that month's list; the list length is the completion-rate denominator. Missing month files mean no keys (`config.ticket_keys_by_month`).
 - **Comment labels** (`blocker → major → minor → nit → question → praise → unclassified`) are first-match rules over `metrics/classify.KEYWORDS`; ASCII keywords match on word boundaries, Japanese/symbol keywords by substring. No match → `unclassified` (report shows its ratio). Edit the keyword table there.
 - **Difficulty** is a transparent weighted sum (`metrics/difficulty.py`: points + 0.5×comments + lines/100 + files/10 + days/7); levels use `DIFFICULTY_LOW = 3.0` / `DIFFICULTY_HIGH = 8.0`. Azure PRs have no additions/deletions, so size medians ignore nulls.
-- **Metrics bucketed by event date** (PR opened by `created`, merged by `merged_at`, comment by `created`, ticket closed by `closed`), not by fetch date. Timestamps compared in UTC. PR comments join PRs on `(source, repo, pr_number)`; links join on `(source, repo, number)`. Azure repo identity is `project/repo` (fetch emits it; `report._matches_azure_repo` accepts pinned `project/repo` selectors and bare `repo` selectors match any project's repo of that name).
+- **Metrics bucketed by event date** (PR opened by `created`, merged by `merged_at`, comment by `created`, ticket closed by `closed`), not by fetch date. Timestamps compared in UTC. PR comments join PRs on `(source, repo, pr_number)`; links join on `(source, repo, number)`. Azure repo identity is `project/repo` (fetch emits it; `report._matches_azure_repo` accepts pinned `project/repo`, bare `repo` matches any project's repo of that name, `*` matches all). Azure default is wildcard `*`: `azure: {}` / omitted `repos` in `teams.yml` makes `fetch_azure` list every repo in each `AZURE_PROJECT` (`GET /_apis/git/repositories`) and the team report include all Azure repos. `fetch.py --team a,b` filters fetched teams/sources/ticket keys.
 - **Single comment filter**: `filter_comments` drops bots once; flow metrics (first review, comments/PR) use all non-bot comments (including empty-body reviews), quality metrics (`comment_metrics`, `examples`) use only rows with a `label`.
 - **No per-author tables or cross-team rankings** — reports are aggregate per team/month. Keep it that way; it is a deliberate anti-goal in the spec.
 - Backlog: status ids 3 (Resolved) and 4 (Closed) count as `done`. Epic/Sub-task types are excluded from ticket metrics (`EXCLUDED_ISSUE_TYPES`).

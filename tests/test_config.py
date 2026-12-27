@@ -33,6 +33,22 @@ def test_load_teams_and_unique_sources(tmp_path):
     }
 
 
+def test_team_sources_azure_defaults_to_all_repos(tmp_path):
+    (tmp_path / "teams.yml").write_text(
+        "teams:\n"
+        "  a:\n"
+        "    members: [{name: x}]\n"
+        "    azure: {}\n"
+        "  b:\n"
+        "    members: [{name: y}]\n",
+        encoding="utf-8",
+    )
+    teams = load_teams(tmp_path / "teams.yml")
+    assert team_sources(teams["a"])["azure_repos"] == ["*"]
+    assert team_sources(teams["b"])["azure_repos"] == []
+    assert unique_sources(teams)["azure_repos"] == ["*"]
+
+
 def test_load_ticket_keys_from_csv(tmp_path):
     d = tmp_path / "teams" / "a"
     d.mkdir(parents=True)
