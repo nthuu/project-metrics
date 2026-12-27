@@ -2,6 +2,7 @@ import argparse
 import base64
 import datetime as dt
 import json
+import logging
 import time
 from pathlib import Path
 
@@ -14,6 +15,8 @@ from metrics.join import extract_ticket_keys
 
 # ponytail: REST direct, no SDKs; pagination loops are sequential (fine for a 1-year report)
 
+log = logging.getLogger("fetch")
+
 
 def request_json(http, url, *, headers=None, params=None, retries=3, backoff=2.0, sleep=time.sleep):
     if retries < 1:
@@ -22,9 +25,13 @@ def request_json(http, url, *, headers=None, params=None, retries=3, backoff=2.0
         resp = http.get(url, headers=headers, params=params, timeout=60)
         if resp.status_code == 429 or resp.status_code >= 500:
             if attempt < retries - 1:
-                sleep(backoff * (attempt + 1))
+                wait = backoff * (attempt + 1)
+                log.warning("GET %s -> HTTP %s, retry %d/%d in %.1fs",
+                            url, resp.status_code, attempt + 1, retries - 1, wait)
+                sleep(wait)
                 continue
         if resp.status_code >= 400:
+            log.error("GET %s -> HTTP %s", url, resp.status_code)
             resp.raise_for_status()
         return resp.json()
 
@@ -246,8 +253,10 @@ def fetch_github(repos, since: dt.date, until: dt.date, token: str, *,
         if repo != "*" and repo not in seen_repos:
             seen_repos.add(repo)
             targets.append(repo)
+    log.info("github: fetching %d repo(s) %s..%s", len(targets), since, until)
     for repo in targets:
         seen = set()
+        before_prs, before_comments = len(prs), len(comments)
 
         def add_pr(raw):
             n = raw.get("number")
@@ -293,6 +302,8 @@ def fetch_github(repos, since: dt.date, until: dt.date, token: str, *,
             {"state": "open", "sort": "updated", "direction": "desc"},
         ):
             add_pr(raw)
+        log.info("github: %s -> %d PR(s), %d comment(s)",
+                 repo, len(prs) - before_prs, len(comments) - before_comments)
     return {"prs": prs, "pr_comments": comments}
 
 
@@ -321,6 +332,7 @@ def fetch_azure(repos, since: dt.date, until: dt.date, org: str,
             except requests.HTTPError as exc:
                 resp = getattr(exc, "response", None)
                 if resp is not None and resp.status_code == 404:
+                    log.info("azure: project %s not found, skipping", project)
                     continue
                 raise
             for item in payload.get("value") or []:
@@ -337,8 +349,10 @@ def fetch_azure(repos, since: dt.date, until: dt.date, org: str,
             targets.extend((project, spec) for project in projects)
     seen_targets = set()
     targets = [t for t in targets if not (t in seen_targets or seen_targets.add(t))]
+    log.info("azure: fetching %d repo(s) %s..%s", len(targets), since, until)
     for project, repo in targets:
         identity = f"{project}/{repo}"
+        before_prs, before_comments = len(prs), len(comments)
         base = f"https://dev.azure.com/{org}/{project}/_apis/git/repositories/{repo}"
         list_params = {"api-version": "7.1", "searchCriteria.status": "all",
                        "$top": 100, "$skip": 0}
@@ -349,6 +363,7 @@ def fetch_azure(repos, since: dt.date, until: dt.date, org: str,
         except requests.HTTPError as exc:
             resp = getattr(exc, "response", None)
             if resp is not None and resp.status_code == 404:
+                log.info("azure: repo %s not found, skipping", identity)
                 continue
             raise
         while True:
@@ -382,6 +397,8 @@ def fetch_azure(repos, since: dt.date, until: dt.date, org: str,
             payload = request_json(
                 http, f"{base}/pullrequests", headers=headers, params=list_params,
             )
+        log.info("azure: %s -> %d PR(s), %d comment(s)",
+                 identity, len(prs) - before_prs, len(comments) - before_comments)
     return {"prs": prs, "pr_comments": comments}
 
 
@@ -417,19 +434,25 @@ def fetch_backlog(projects, keys, since: dt.date, until: dt.date, space: str, ap
                 break
             offset += 100
 
+    log.info("backlog: %d project(s), %d ticket key(s) %s..%s",
+             len(project_ids), len(keys), since, until)
     for pid in project_ids:
         scan_issues({"projectId[]": pid, "updatedSince": since.isoformat()})
         # still-open issues that were not updated within the window
         scan_issues({"projectId[]": pid, "statusId[]": [1, 2]})
+        log.info("backlog: project %s -> %d ticket(s) so far",
+                 project_ids[pid], len(tickets))
 
     for key in sorted(keys):
         if key in seen:
             continue
         try:
             add_issue(request_json(http, f"{base}/issues/{key}", params={"apiKey": api_key}))
-        except requests.HTTPError:
+        except requests.HTTPError as exc:
+            log.warning("backlog: issue %s skipped: %s", key, exc)
             continue
 
+    log.info("backlog: fetching comments for %d ticket(s)", len(seen))
     for ticket_key in sorted(seen):
         offset = 0
         while True:
@@ -476,20 +499,25 @@ def fetch_jira(projects, keys, since: dt.date, until: dt.date, base_url: str, em
             if not batch or start >= payload.get("total", 0):
                 break
 
+    log.info("jira: %d project(s), %d ticket key(s) %s..%s",
+             len(projects), len(keys), since, until)
     if projects:
         project_list = ", ".join(projects)
         run_search(f'project in ({project_list}) AND updated >= "{since.isoformat()}"')
         # still-open issues that were not updated within the window
         run_search(f"project in ({project_list}) AND statusCategory != Done")
+        log.info("jira: project search -> %d ticket(s) so far", len(tickets))
 
     for key in sorted(keys):
         if key in seen:
             continue
         try:
             add_issue(request_json(http, f"{base}/rest/api/3/issue/{key}", headers=headers))
-        except requests.HTTPError:
+        except requests.HTTPError as exc:
+            log.warning("jira: issue %s skipped: %s", key, exc)
             continue
 
+    log.info("jira: fetching comments for %d ticket(s)", len(seen))
     for ticket_key in sorted(seen):
         for raw in jira_comments(
             http, f"{base}/rest/api/3/issue/{ticket_key}/comment", headers=headers,
@@ -532,6 +560,9 @@ def main(argv=None):
     parser.add_argument("--team", default=None,
                         help="Comma-separated team names to fetch (default: all teams)")
     args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO,
+                        format="%(asctime)s %(levelname)s %(message)s",
+                        datefmt="%H:%M:%S")
 
     teams = load_teams(args.teams)
     if args.team:
@@ -575,13 +606,17 @@ def main(argv=None):
         parser.error(f"unknown source(s): {', '.join(unknown)}")
     pr_names = [s for s in requested if s in ("azure", "github")]
     ticket_names = [s for s in requested if s in ("backlog", "jira")]
+    log.info("teams=%s sources=%s window=%s..%s keys=%d",
+             ",".join(teams), ",".join(requested),
+             args.from_date, args.to_date, len(ticket_keys))
 
     def run(name):
+        log.info("%s: start", name)
         data = fetchers[name]()
         path = out_dir / f"{name}.json"
         path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         counts = ", ".join(f"{k}={len(v)}" for k, v in data.items())
-        print(f"{name}: {counts} -> {path}")
+        log.info("%s: %s -> %s", name, counts, path)
         return data
 
     pr_data = {name: run(name) for name in pr_names}
@@ -593,10 +628,12 @@ def main(argv=None):
         if "jira" in ticket_names:
             project_keys |= set(sources_cfg["jira_projects"])
         project_keys = sorted(project_keys)
+        before_keys = len(ticket_keys)
         for data in pr_data.values():
             ticket_keys |= _pr_ticket_keys(
                 data.get("prs") or [], project_keys, cutoff, end_excl,
             )
+        log.info("ticket keys: %d (+%d from PRs)", len(ticket_keys), len(ticket_keys) - before_keys)
         for name in ticket_names:
             run(name)
 
