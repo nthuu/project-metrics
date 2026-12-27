@@ -339,7 +339,8 @@ def build_team_report(
     github_repos = set(src["github_repos"])
     project_keys = sorted(set(src["backlog_projects"]) | set(src["jira_projects"]))
 
-    data = load_all(data_dir)
+    team_dir = Path(data_dir) / team
+    data = load_all(team_dir if team_dir.is_dir() else data_dir)
     prs = data["prs"]
     pr_mask = (
         ((prs["source"] == "azure") & _matches_azure_repo(prs["repo"], azure_repos))

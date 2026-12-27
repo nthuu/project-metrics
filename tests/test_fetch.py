@@ -485,8 +485,40 @@ def test_main_filters_to_selected_team(tmp_path, monkeypatch):
         "--teams-dir", str(tmp_path / "teams"), "--out", str(tmp_path / "raw"),
     ])
     assert seen["github"] == ["o/b"]
-    data = json.loads((tmp_path / "raw" / "github.json").read_text(encoding="utf-8"))
+    data = json.loads((tmp_path / "raw" / "b" / "github.json").read_text(encoding="utf-8"))
     assert data == {"prs": [], "pr_comments": []}
+    assert not (tmp_path / "raw" / "a").exists()
+    assert not (tmp_path / "raw" / "github.json").exists()
+
+
+def test_main_fetches_each_team_into_own_dir(tmp_path, monkeypatch):
+    import json
+
+    teams = tmp_path / "teams.yml"
+    teams.write_text(
+        "teams:\n"
+        "  a:\n"
+        "    members: [{name: x}]\n"
+        "    github: {repos: [o/a]}\n"
+        "  b:\n"
+        "    members: [{name: y}]\n"
+        "    github: {repos: [o/b]}\n",
+        encoding="utf-8",
+    )
+
+    def fake_github(repos, since, until, token, *, orgs=()):
+        return {"prs": [{"repo": r} for r in repos], "pr_comments": []}
+
+    monkeypatch.setattr(fetch, "fetch_github", fake_github)
+    monkeypatch.setenv("GITHUB_TOKEN", "tok")
+    fetch.main([
+        "--sources", "github", "--teams", str(teams),
+        "--teams-dir", str(tmp_path / "teams"), "--out", str(tmp_path / "raw"),
+    ])
+    a = json.loads((tmp_path / "raw" / "a" / "github.json").read_text(encoding="utf-8"))
+    b = json.loads((tmp_path / "raw" / "b" / "github.json").read_text(encoding="utf-8"))
+    assert [p["repo"] for p in a["prs"]] == ["o/a"]
+    assert [p["repo"] for p in b["prs"]] == ["o/b"]
 
 
 def test_main_unknown_team_exits(tmp_path):
@@ -565,8 +597,8 @@ def test_main_supplements_ticket_keys_from_prs(tmp_path, monkeypatch):
         "--out", str(tmp_path / "raw"),
     ])
     assert seen["keys"] == {"J-1", "J-9"}
-    assert (tmp_path / "raw" / "github.json").exists()
-    assert (tmp_path / "raw" / "jira.json").exists()
+    assert (tmp_path / "raw" / "a" / "github.json").exists()
+    assert (tmp_path / "raw" / "a" / "jira.json").exists()
 
 
 def _azure_pr_raw(number, title):

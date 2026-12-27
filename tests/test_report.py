@@ -439,3 +439,17 @@ def test_report_supplement_key_without_ticket_record(tmp_path):
     assert rep["month_keys"] == {"J-9"}
     assert rep["current"]["tickets"]["in_list"] == 1
     assert rep["current"]["tickets"]["completion_rate"] == 0.0
+
+
+def test_build_team_report_reads_team_subdir(tmp_path):
+    import shutil
+    from pathlib import Path
+
+    fixtures = Path(__file__).parent / "fixtures"
+    root = tmp_path / "data"
+    shutil.copytree(fixtures / "raw", root / "team-a")
+    kwargs = {"teams_path": fixtures / "teams.yml", "teams_dir": fixtures / "teams"}
+    flat = build_team_report("team-a", "2026-01", data_dir=fixtures / "raw", **kwargs)
+    nested = build_team_report("team-a", "2026-01", data_dir=root, **kwargs)
+    assert nested["current"] == flat["current"]
+    assert flat["current"]["tickets"]["in_list"] > 0

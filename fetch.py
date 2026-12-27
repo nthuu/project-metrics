@@ -9,7 +9,7 @@ from pathlib import Path
 import requests
 
 from metrics.config import (
-    load_teams, months_between, resolve_env, ticket_keys_by_month, unique_sources,
+    load_teams, months_between, resolve_env, team_sources, ticket_keys_by_month,
 )
 from metrics.join import extract_ticket_keys
 
@@ -550,7 +550,7 @@ def _pr_ticket_keys(prs, project_keys, cutoff: dt.datetime, end_excl: dt.datetim
 def main(argv=None):
     today = dt.date.today()
     parser = argparse.ArgumentParser(
-        description="Fetch PRs and tickets into data/raw/*.json", allow_abbrev=False,
+        description="Fetch PRs and tickets into data/raw/<team>/*.json", allow_abbrev=False,
     )
     parser.add_argument("--from", dest="from_date", type=dt.date.fromisoformat,
                         default=dt.date(today.year, 1, 1))
@@ -573,71 +573,77 @@ def main(argv=None):
         if unknown:
             parser.error(f"unknown team(s): {', '.join(unknown)}")
         teams = {name: teams[name] for name in wanted}
-    sources_cfg = unique_sources(teams)
-    months = months_between(args.from_date, args.to_date)
-    ticket_keys = set()
-    for team in teams:
-        for keys in ticket_keys_by_month(team, months, teams_dir=args.teams_dir).values():
-            ticket_keys |= keys
     out_dir = Path(args.out)
-    out_dir.mkdir(parents=True, exist_ok=True)
     env = resolve_env()
-
-    fetchers = {
-        "azure": lambda: fetch_azure(
-            sources_cfg["azure_repos"], args.from_date, args.to_date,
-            env["AZURE_ORG"], _split_env(env["AZURE_PROJECT"]), env["AZURE_PAT"],
-        ),
-        "github": lambda: fetch_github(
-            sources_cfg["github_repos"], args.from_date, args.to_date, env["GITHUB_TOKEN"],
-            orgs=_split_env(env.get("GITHUB_ORG", "")),
-        ),
-        "backlog": lambda: fetch_backlog(
-            sources_cfg["backlog_projects"], ticket_keys, args.from_date, args.to_date,
-            env["BACKLOG_SPACE"], env["BACKLOG_API_KEY"],
-        ),
-        "jira": lambda: fetch_jira(
-            sources_cfg["jira_projects"], ticket_keys, args.from_date, args.to_date,
-            env["JIRA_BASE_URL"], env["JIRA_EMAIL"], env["JIRA_API_TOKEN"],
-            env.get("JIRA_STORY_POINTS_FIELD"),
-        ),
-    }
     requested = [s.strip() for s in args.sources.split(",") if s.strip()]
-    unknown = [s for s in requested if s not in fetchers]
+    known = ("azure", "github", "backlog", "jira")
+    unknown = [s for s in requested if s not in known]
     if unknown:
         parser.error(f"unknown source(s): {', '.join(unknown)}")
     pr_names = [s for s in requested if s in ("azure", "github")]
     ticket_names = [s for s in requested if s in ("backlog", "jira")]
-    log.info("teams=%s sources=%s window=%s..%s keys=%d",
-             ",".join(teams), ",".join(requested),
-             args.from_date, args.to_date, len(ticket_keys))
 
-    def run(name):
-        log.info("%s: start", name)
-        data = fetchers[name]()
-        path = out_dir / f"{name}.json"
-        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        counts = ", ".join(f"{k}={len(v)}" for k, v in data.items())
-        log.info("%s: %s -> %s", name, counts, path)
-        return data
+    def fetch_team(team, cfg):
+        sources_cfg = team_sources(cfg)
+        months = months_between(args.from_date, args.to_date)
+        ticket_keys = set()
+        for keys in ticket_keys_by_month(team, months, teams_dir=args.teams_dir).values():
+            ticket_keys |= keys
+        team_dir = out_dir / team
+        team_dir.mkdir(parents=True, exist_ok=True)
+        log.info("team %s: sources=%s window=%s..%s keys=%d",
+                 team, ",".join(requested), args.from_date, args.to_date, len(ticket_keys))
 
-    pr_data = {name: run(name) for name in pr_names}
-    if ticket_names:
-        cutoff, end_excl = fetch_window(args.from_date, args.to_date)
-        project_keys = set()
-        if "backlog" in ticket_names:
-            project_keys |= set(sources_cfg["backlog_projects"])
-        if "jira" in ticket_names:
-            project_keys |= set(sources_cfg["jira_projects"])
-        project_keys = sorted(project_keys)
-        before_keys = len(ticket_keys)
-        for data in pr_data.values():
-            ticket_keys |= _pr_ticket_keys(
-                data.get("prs") or [], project_keys, cutoff, end_excl,
-            )
-        log.info("ticket keys: %d (+%d from PRs)", len(ticket_keys), len(ticket_keys) - before_keys)
-        for name in ticket_names:
-            run(name)
+        fetchers = {
+            "azure": lambda: fetch_azure(
+                sources_cfg["azure_repos"], args.from_date, args.to_date,
+                env["AZURE_ORG"], _split_env(env["AZURE_PROJECT"]), env["AZURE_PAT"],
+            ),
+            "github": lambda: fetch_github(
+                sources_cfg["github_repos"], args.from_date, args.to_date, env["GITHUB_TOKEN"],
+                orgs=_split_env(env.get("GITHUB_ORG", "")),
+            ),
+            "backlog": lambda: fetch_backlog(
+                sources_cfg["backlog_projects"], ticket_keys, args.from_date, args.to_date,
+                env["BACKLOG_SPACE"], env["BACKLOG_API_KEY"],
+            ),
+            "jira": lambda: fetch_jira(
+                sources_cfg["jira_projects"], ticket_keys, args.from_date, args.to_date,
+                env["JIRA_BASE_URL"], env["JIRA_EMAIL"], env["JIRA_API_TOKEN"],
+                env.get("JIRA_STORY_POINTS_FIELD"),
+            ),
+        }
+
+        def run(name):
+            log.info("%s/%s: start", team, name)
+            data = fetchers[name]()
+            path = team_dir / f"{name}.json"
+            path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            counts = ", ".join(f"{k}={len(v)}" for k, v in data.items())
+            log.info("%s/%s: %s -> %s", team, name, counts, path)
+            return data
+
+        pr_data = {name: run(name) for name in pr_names}
+        if ticket_names:
+            cutoff, end_excl = fetch_window(args.from_date, args.to_date)
+            project_keys = set()
+            if "backlog" in ticket_names:
+                project_keys |= set(sources_cfg["backlog_projects"])
+            if "jira" in ticket_names:
+                project_keys |= set(sources_cfg["jira_projects"])
+            project_keys = sorted(project_keys)
+            before_keys = len(ticket_keys)
+            for data in pr_data.values():
+                ticket_keys |= _pr_ticket_keys(
+                    data.get("prs") or [], project_keys, cutoff, end_excl,
+                )
+            log.info("%s: ticket keys %d (+%d from PRs)",
+                     team, len(ticket_keys), len(ticket_keys) - before_keys)
+            for name in ticket_names:
+                run(name)
+
+    for team, cfg in teams.items():
+        fetch_team(team, cfg)
 
 
 if __name__ == "__main__":

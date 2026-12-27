@@ -46,7 +46,7 @@ Danh sách này là phạm vi ticket của team trong tháng và là mẫu số 
 .venv/Scripts/python fetch.py --from 2026-01-01 --to 2026-12-31
 ```
 
-Mặc định `--from` = 1/1 năm hiện tại, `--to` = hôm nay; `--sources` mặc định `azure,github,backlog,jira` (chọn ít nguồn hơn nếu cần). `--team team-a` hoặc `--team team-a,team-b` để chỉ fetch dữ liệu của các team đó (mặc định tất cả team). Dữ liệu ghi vào `data/raw/<source>.json` (git-ignored).
+Mặc định `--from` = 1/1 năm hiện tại, `--to` = hôm nay; `--sources` mặc định `azure,github,backlog,jira` (chọn ít nguồn hơn nếu cần). `--team team-a` hoặc `--team team-a,team-b` để chỉ fetch dữ liệu của các team đó (mặc định tất cả team). Mỗi team được fetch riêng, dữ liệu ghi vào `data/raw/<team>/<source>.json` (git-ignored).
 
 Phạm vi: item có hoạt động trong khoảng thời gian + item còn mở + mọi ticket key trong CSV tháng, kèm toàn bộ comment (pagination, retry).
 
@@ -56,7 +56,7 @@ Phạm vi: item có hoạt động trong khoảng thời gian + item còn mở +
 .venv/Scripts/python report.py --team team-a --month 2026-01
 ```
 
-Mặc định `--team` = team đầu tiên trong `teams.yml`, `--month` = tháng hiện tại. Thư mục lấy từ env (hoặc cờ `--data-dir`, `--teams`, `--teams-dir`, `--processed-dir`, `--reports-dir`): `DATA_DIR` (mặc định `data/raw`), `TEAMS_PATH` (`teams.yml`), `TEAMS_DIR` (`teams`), `PROCESSED_DIR` (`data/processed`), `REPORTS_DIR` (`reports`). Lệnh in tóm tắt + điểm retro, ghi `data/processed/*.csv` và sinh **HTML report tự chứa** `reports/<team>-<YYYY-MM>.html`.
+Mặc định `--team` = team đầu tiên trong `teams.yml`, `--month` = tháng hiện tại. Thư mục lấy từ env (hoặc cờ `--data-dir`, `--teams`, `--teams-dir`, `--processed-dir`, `--reports-dir`): `DATA_DIR` (mặc định `data/raw`; `report.py` đọc `DATA_DIR/<team>/` nếu có, không thì `DATA_DIR` cho layout phẳng/demo), `TEAMS_PATH` (`teams.yml`), `TEAMS_DIR` (`teams`), `PROCESSED_DIR` (`data/processed`), `REPORTS_DIR` (`reports`). Lệnh in tóm tắt + điểm retro, ghi `data/processed/*.csv` và sinh **HTML report tự chứa** `reports/<team>-<YYYY-MM>.html`.
 
 ### 3. HTML report
 
@@ -88,7 +88,7 @@ Generator deterministic theo `--seed`, sinh đủ 4 nguồn raw, `teams.yml`, CS
 ## Cấu trúc
 
 ```
-fetch.py              # CLI fetch 4 nguồn -> data/raw/*.json
+fetch.py              # CLI fetch 4 nguồn -> data/raw/<team>/*.json
 report.py             # CLI tạo báo cáo -> data/processed/*.csv + reports/*.html
 metrics/config.py     # đọc teams.yml, CSV ticket tháng, env
 metrics/normalize.py  # raw JSON -> DataFrame (UTC, schema chung, ghi CSV an toàn)
