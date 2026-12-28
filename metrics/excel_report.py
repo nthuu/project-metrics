@@ -229,7 +229,8 @@ def _combo_chart(ws, title: str, bar_cols: tuple[int, int], line_col: int,
                  header_row: int, max_row: int, cats,
                  bar_axis_title: str | None = None,
                  line_axis_title: str | None = None,
-                 line_num_fmt: str | None = None) -> BarChart:
+                 line_num_fmt: str | None = None,
+                 secondary: bool = True) -> BarChart:
     bar = BarChart()
     bar.title = title
     bar.add_data(
@@ -245,12 +246,14 @@ def _combo_chart(ws, title: str, bar_cols: tuple[int, int], line_col: int,
         Reference(ws, min_col=line_col, min_row=header_row, max_row=max_row),
         titles_from_data=True,
     )
-    line.y_axis.axId = 200
-    line.y_axis.crosses = "max"
-    if line_axis_title:
-        line.y_axis.title = line_axis_title
-    if line_num_fmt:
-        line.y_axis.numFmt = line_num_fmt
+    if secondary:
+        line.y_axis.axId = 200
+        line.y_axis.crosses = "max"
+        line.y_axis.majorGridlines = None
+        if line_axis_title:
+            line.y_axis.title = line_axis_title
+        if line_num_fmt:
+            line.y_axis.numFmt = line_num_fmt
     bar += line
     return bar
 
@@ -295,7 +298,7 @@ def _add_dashboard_charts(ws) -> None:
 
     repeated_chart = _combo_chart(
         ws, "Comment lặp lại theo tháng", (17, 17), 18, header_row, max_row, cats,
-        bar_axis_title="Comment", line_axis_title="Số nhóm",
+        bar_axis_title="Số lượng", secondary=False,
     )
 
     charts = [

@@ -703,28 +703,35 @@ def test_sheet1_dashboard_has_five_native_charts(tmp_path):
         return f"{sheet}!${col}${first}:${col}${last}"
 
     c1 = chart_xml("Ticket theo tháng")
-    assert "<barChart" in c1 and "<lineChart" in c1 and c1.count("<valAx") >= 2
+    assert "<barChart" in c1 and "<lineChart" in c1 and c1.count("<valAx") == 2
+    assert c1.count("majorGridlines") == 1
     for col in ("A", "B", "C", "D"):
         assert col_range(col) in c1
 
     c2 = chart_xml("PR theo tháng")
-    assert "<barChart" in c2 and "<lineChart" in c2 and c2.count("<valAx") >= 2
+    assert "<barChart" in c2 and "<lineChart" in c2 and c2.count("<valAx") == 2
+    assert c2.count("majorGridlines") == 1
     for col in ("A", "F", "G", "I"):
         assert col_range(col) in c2
 
     c3 = chart_xml("Thời gian xử lý trung vị theo tháng")
     assert "<lineChart" in c3 and "<barChart" not in c3
+    assert c3.count("majorGridlines") == 1
     for col in ("A", "K", "L"):
         assert col_range(col) in c3
 
     c4 = chart_xml("Comment blocker/major theo tháng")
     assert "<barChart" in c4 and "<lineChart" not in c4
     assert 'grouping val="stacked"' in c4
+    assert c4.count("majorGridlines") == 1
     for col in ("A", "M", "N"):
         assert col_range(col) in c4
 
     c5 = chart_xml("Comment lặp lại theo tháng")
-    assert "<barChart" in c5 and "<lineChart" in c5 and c5.count("<valAx") >= 2
+    assert "<barChart" in c5 and "<lineChart" in c5
+    assert c5.count("<valAx") == 1
+    assert c5.count("majorGridlines") == 1
+    assert "Số lượng" in c5
     for col in ("A", "Q", "R"):
         assert col_range(col) in c5
 
