@@ -44,6 +44,12 @@ def _month_bounds(year_month: str) -> tuple[pd.Timestamp, pd.Timestamp]:
     return start, start + pd.offsets.MonthBegin(1)
 
 
+def _period_bounds(report: dict) -> tuple[pd.Timestamp, pd.Timestamp]:
+    start, _ = _month_bounds(report["from_month"])
+    _, end = _month_bounds(report["to_month"])
+    return start, end
+
+
 def _clean_value(value):
     if value is None:
         return None
@@ -246,7 +252,7 @@ def _pr_ticket_rows(report: dict) -> list[list]:
     prs = frames.get("prs")
     if prs is None or prs.empty:
         return []
-    start, end = _month_bounds(report["month"])
+    start, end = _period_bounds(report)
     created = prs["created"]
     merged = prs["merged_at"]
     active = ((created >= start) & (created < end)) | ((merged >= start) & (merged < end))
@@ -278,7 +284,7 @@ def _pr_ticket_rows(report: dict) -> list[list]:
 
 def _month_comment_items(report: dict) -> list[dict]:
     frames = report.get("frames") or {}
-    start, end = _month_bounds(report["month"])
+    start, end = _period_bounds(report)
     items = []
 
     pr_comments = frames.get("pr_comments")
@@ -361,7 +367,8 @@ def _crosstab_rows(comment_rows: list[list]) -> list[list]:
 def write_excel_report(report: dict, out_dir="reports", filename: str | None = None) -> Path:
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    name = filename or f"{report['team']}-{report['month']}.xlsx"
+    suffix = report["from_month"] if report["from_month"] == report["to_month"] else f"{report['from_month']}_{report['to_month']}"
+    name = filename or f"{report['team']}-{suffix}.xlsx"
     path = out / name
 
     wb = Workbook()

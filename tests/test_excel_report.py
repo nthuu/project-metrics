@@ -429,3 +429,69 @@ def test_untrusted_text_control_chars_and_cell_limits(tmp_path):
     assert "badchar" in by_val
     assert "x" * 32767 in by_val
     assert all(c.data_type != "f" for ws in wb.worksheets for row in ws.iter_rows() for c in row)
+
+
+def test_excel_range_report_covers_period(tmp_path):
+    github = {
+        "prs": [
+            {"source": "github", "repo": "o/r", "number": 1, "title": "J-1 fix",
+             "branch": "j-1", "author": "alice", "state": "closed",
+             "created": "2026-01-02T00:00:00Z", "merged_at": "2026-01-03T00:00:00Z"},
+            {"source": "github", "repo": "o/r", "number": 2, "title": "J-2 fix",
+             "branch": "j-2", "author": "alice", "state": "closed",
+             "created": "2026-02-02T00:00:00Z", "merged_at": "2026-02-03T00:00:00Z"},
+            {"source": "github", "repo": "o/r", "number": 3, "title": "J-3 fix",
+             "branch": "j-3", "author": "alice", "state": "open",
+             "created": "2026-03-02T00:00:00Z", "merged_at": None},
+        ],
+        "pr_comments": [
+            {"source": "github", "repo": "o/r", "pr_number": 1, "kind": "review_comment",
+             "author": "b", "created": "2026-01-02T01:00:00Z", "body": "must fix"},
+            {"source": "github", "repo": "o/r", "pr_number": 2, "kind": "review_comment",
+             "author": "b", "created": "2026-02-02T01:00:00Z", "body": "LGTM"},
+            {"source": "github", "repo": "o/r", "pr_number": 3, "kind": "review_comment",
+             "author": "b", "created": "2026-03-02T01:00:00Z", "body": "minor"},
+        ],
+    }
+    jira = {
+        "tickets": [
+            {"source": "jira", "key": "J-1", "project": "J", "title": "T1",
+             "status": "Done", "status_category": "done", "type": "Story",
+             "created": "2026-01-01T00:00:00Z", "updated": "2026-01-03T00:00:00Z",
+             "closed": "2026-01-03T00:00:00Z"},
+            {"source": "jira", "key": "J-2", "project": "J", "title": "T2",
+             "status": "Done", "status_category": "done", "type": "Story",
+             "created": "2026-02-01T00:00:00Z", "updated": "2026-02-03T00:00:00Z",
+             "closed": "2026-02-03T00:00:00Z"},
+            {"source": "jira", "key": "J-3", "project": "J", "title": "T3",
+             "status": "Open", "status_category": "open", "type": "Story",
+             "created": "2026-03-01T00:00:00Z", "updated": "2026-03-01T00:00:00Z",
+             "closed": None},
+        ],
+        "ticket_comments": [
+            {"source": "jira", "ticket_key": "J-1", "author": "a",
+             "created": "2026-01-02T02:00:00Z", "body": "実装しました"},
+            {"source": "jira", "ticket_key": "J-2", "author": "a",
+             "created": "2026-02-02T02:00:00Z", "body": "test passed"},
+            {"source": "jira", "ticket_key": "J-3", "author": "a",
+             "created": "2026-03-02T02:00:00Z", "body": "bug"},
+        ],
+    }
+    rep = _report(
+        tmp_path, month="2026-01", to_month="2026-02",
+        months={"2026-01": ["J-1"], "2026-02": ["J-2"], "2026-03": ["J-3"]},
+        github=github, jira=jira,
+    )
+    path = write_excel_report(rep, tmp_path / "reports")
+    assert path == tmp_path / "reports" / "t-2026-01_2026-02.xlsx"
+
+    wb = load_workbook(path)
+    assert wb.sheetnames == SHEET_NAMES
+    assert [r[0] for r in _rows(wb["1 Ticket"])] == ["J-1", "J-2"]
+    assert [r[:2] for r in _rows(wb["2 Ticket theo tháng"])] == [
+        ["2026-01", "J-1"], ["2026-02", "J-2"],
+    ]
+    assert [r[0] for r in _rows(wb["3 Nhật ký comment"])] == ["J-1", "J-2"]
+    assert [r[7] for r in _rows(wb["4 PR x Ticket"])] == ["J-1", "J-2"]
+    assert len(_rows(wb["5 Comment"])) == 4
+    assert _rows(wb["6 Phân loại comment"])[-1][-1] == 4
