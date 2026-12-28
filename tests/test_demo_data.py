@@ -1,5 +1,8 @@
+from openpyxl import load_workbook
+
 from metrics.classify import LABELS
 from metrics.config import load_teams, team_size
+from metrics.excel_report import write_excel_report
 from metrics.html_report import write_html_report
 from metrics.report import build_team_report, write_processed_csvs
 
@@ -29,6 +32,7 @@ def test_demo_data_runs_full_pipeline(tmp_path):
     assert "<script>" in (out / "raw" / "github.json").read_text(encoding="utf-8")
 
     seen_labels = set()
+    seen_phases = set()
     for team in info["teams"]:
         for ym in info["months"]:
             rep = build_team_report(
@@ -36,6 +40,8 @@ def test_demo_data_runs_full_pipeline(tmp_path):
                 teams_path=out / "teams.yml", teams_dir=out / "teams",
             )
             seen_labels |= {k for k, v in rep["current"]["comments"]["counts"].items() if v > 0}
+            for key in ("pr_comments", "ticket_comments"):
+                seen_phases |= set(rep["frames"][key]["phase"].dropna())
             assert rep["current"]["tickets"]["in_list"] > 0
             assert rep["repeated"]["group_count"] >= 1
             write_processed_csvs(rep, tmp_path / "processed" / team / ym)
@@ -46,5 +52,10 @@ def test_demo_data_runs_full_pipeline(tmp_path):
             text = html_path.read_text(encoding="utf-8")
             assert "http://" not in text
             assert "<script>alert(1)</script>" not in text
+            excel_path = write_excel_report(rep, tmp_path / "reports" / team)
+            assert excel_path.exists()
+            assert len(load_workbook(excel_path).sheetnames) == 6
 
     assert seen_labels == set(LABELS)  # đủ 7 nhãn kể cả unclassified
+    assert "unknown" in seen_phases
+    assert len(seen_phases - {"unknown"}) >= 2

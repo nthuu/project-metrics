@@ -24,6 +24,13 @@ COMMENT_POOL = [
     "LGTM",
     "ありがとうございます",
     "Please take a look when you have time",
+    "調査結果を共有します",
+    "見積を更新しました",
+    "Design doc is ready",
+    "実装しました",
+    "test passed",
+    "ready for release",
+    "minor: update the design doc",
 ]
 
 INJECTION_BODY = "<script>alert(1)</script>"

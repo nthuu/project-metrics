@@ -1,6 +1,6 @@
 # project-metrics
 
-Báo cáo định kỳ (tháng) cho team tự cải thiện: thu thập PR + comment từ Azure DevOps, GitHub; ticket + comment từ Backlog (Nulab), Jira; phân loại comment theo mức độ nghiêm trọng, ước lượng độ khó ticket, join PR với ticket, rồi xuất báo cáo team-level (HTML tự chứa + CSV).
+Báo cáo định kỳ (tháng) cho team tự cải thiện: thu thập PR + comment từ Azure DevOps, GitHub; ticket + comment từ Backlog (Nulab), Jira; phân loại comment theo mức độ nghiêm trọng, ước lượng độ khó ticket, join PR với ticket, rồi xuất báo cáo team-level (HTML tự chứa + Excel + CSV).
 
 - Không dùng LLM hay API ngoài — phân loại bằng rule/keyword local (tiếng Nhật + tiếng Anh), độ khó bằng heuristic.
 - Số liệu gộp theo team/tháng, **không** có bảng theo từng cá nhân, **không** xếp hạng giữa các team.
@@ -56,11 +56,13 @@ Phạm vi: item có hoạt động trong khoảng thời gian + item còn mở +
 .venv/Scripts/python report.py --team team-a --month 2026-01
 ```
 
-Mặc định `--team` = team đầu tiên trong `teams.yml`, `--month` = tháng hiện tại. Thư mục lấy từ env (hoặc cờ `--data-dir`, `--teams`, `--teams-dir`, `--processed-dir`, `--reports-dir`): `DATA_DIR` (mặc định `data/raw`; `report.py` đọc `DATA_DIR/<team>/` nếu có, không thì `DATA_DIR` cho layout phẳng/demo), `TEAMS_PATH` (`teams.yml`), `TEAMS_DIR` (`teams`), `PROCESSED_DIR` (`data/processed`), `REPORTS_DIR` (`reports`). Lệnh in tóm tắt + điểm retro, ghi `data/processed/*.csv` và sinh **HTML report tự chứa** `reports/<team>-<YYYY-MM>.html`.
+Mặc định `--team` = team đầu tiên trong `teams.yml`, `--month` = tháng hiện tại. Thư mục lấy từ env (hoặc cờ `--data-dir`, `--teams`, `--teams-dir`, `--processed-dir`, `--reports-dir`): `DATA_DIR` (mặc định `data/raw`; `report.py` đọc `DATA_DIR/<team>/` nếu có, không thì `DATA_DIR` cho layout phẳng/demo), `TEAMS_PATH` (`teams.yml`), `TEAMS_DIR` (`teams`), `PROCESSED_DIR` (`data/processed`), `REPORTS_DIR` (`reports`). Lệnh in tóm tắt + điểm retro, ghi `data/processed/*.csv`, sinh **HTML report tự chứa** `reports/<team>-<YYYY-MM>.html` và **Excel** `reports/<team>-<YYYY-MM>.xlsx`.
 
-### 3. HTML report
+### 3. Báo cáo HTML và Excel
 
-Mỗi lần chạy sinh một file `reports/<team>-<YYYY-MM>.html` (đổi thư mục bằng env `REPORTS_DIR`): CSS/JS/chart SVG nằm hết trong file, mở trực tiếp bằng trình duyệt, không cần mạng hay server — gửi Slack/mail cho team như file Excel. Bảng chi tiết ticket/PR có lọc và sort. Muốn báo cáo Excel cho manager thì tạo riêng từ `data/processed/*.csv`.
+Mỗi lần chạy sinh một file `reports/<team>-<YYYY-MM>.html` (đổi thư mục bằng env `REPORTS_DIR`): CSS/JS/chart SVG nằm hết trong file, mở trực tiếp bằng trình duyệt, không cần mạng hay server — gửi Slack/mail cho team như file Excel. Bảng chi tiết ticket/PR có lọc và sort.
+
+Cùng lần chạy đó sinh file Excel `reports/<team>-<YYYY-MM>.xlsx` cho manager theo dõi tiến độ theo tháng: 6 sheet, mỗi sheet là một Excel Table (có lọc/sort sẵn) — `1 Ticket` (danh sách ticket trong tháng + tổng hợp hoạt động), `2 Ticket theo tháng` (ticket active trong cửa sổ xu hướng theo từng tháng), `3 Nhật ký comment` (comment của các ticket trong tháng), `4 PR x Ticket` (PR trong tháng × ticket liên kết, mỗi dòng một cặp), `5 Comment` (comment có nội dung trong tháng, kèm nhãn nội dung + phase), `6 Phân loại comment` (bảng chéo nhãn nội dung × phase). Không có cột tác giả/assignee/reporter ở bất kỳ sheet nào; mọi giờ là UTC (ghi rõ `(UTC)` trên tiêu đề cột).
 
 ### 4. Data giả để chạy thử
 
@@ -74,8 +76,9 @@ Generator deterministic theo `--seed`, sinh đủ 4 nguồn raw, `teams.yml`, CS
 ## Cách đọc số liệu
 
 - **Nhãn comment** (`blocker`, `major`, `minor`, `nit`, `question`, `praise`, `unclassified`): khớp keyword theo thứ tự ưu tiên, từ khóa tiếng Anh khớp theo word boundary, tiếng Nhật khớp substring; không khớp vào `unclassified`. Sửa bảng keyword ở `metrics/classify.py`. Tỷ lệ `unclassified` cao = rule chưa đủ tốt, nên bổ sung từ khóa.
+- **Phase comment** (`investigation`, `estimation`, `design`, `implementation`, `test`, `release`, `unknown`): phân loại từ nội dung comment bằng keyword tiếng Nhật + Anh (`PHASES`/`PHASE_KEYWORDS` trong `metrics/classify.py`), duyệt theo thứ tự phase, khớp đầu tiên thắng; không khớp vào `unknown`. `unclassified` (nhãn nội dung) và `unknown` (phase) là hai khái niệm độc lập; sheet 6 của Excel là bảng chéo nhãn × phase.
 - **Độ khó ticket**: điểm = story point + 0.5×số comment + dòng thay đổi/100 + file/10 + ngày mở/7; mức `low` < 3, `medium` < 8, còn lại `high` (`DIFFICULTY_LOW`/`DIFFICULTY_HIGH` trong `metrics/difficulty.py`). Báo cáo luôn hiển thị điểm trung bình từng thành phần. Mọi metric ticket chỉ tính trên đúng danh sách ticket của tháng đó.
-- **Lọc comment**: bot bị loại một lần ở `classify.filter_comments`; metric luồng review (first review, comments/PR) tính cả review body rỗng, metric chất lượng chỉ tính comment có nhãn.
+- **Lọc comment**: bot bị loại một lần ở `classify.filter_comments` (gắn thêm `label` và `phase`); metric luồng review (first review, comments/PR) tính cả review body rỗng, metric chất lượng chỉ tính comment có nhãn.
 - **Loại trừ mặc định**: Epic/Sub-task/Sub-issue không tính vào ticket (`EXCLUDED_ISSUE_TYPES` trong `metrics/report.py`); Backlog status `Resolved` (id 3) và `Closed` (id 4) đều tính là done.
 - **Giới hạn**: heuristic/rule nên có thể sai (câu lịch sự tiếng Nhật, từ khóa bị chia số nhiều...); Azure DevOps không có additions/deletions nên PR Azure không tham gia median kích thước PR.
 
@@ -89,15 +92,16 @@ Generator deterministic theo `--seed`, sinh đủ 4 nguồn raw, `teams.yml`, CS
 
 ```
 fetch.py              # CLI fetch 4 nguồn -> data/raw/<team>/*.json
-report.py             # CLI tạo báo cáo -> data/processed/*.csv + reports/*.html
+report.py             # CLI tạo báo cáo -> data/processed/*.csv + reports/*.html + reports/*.xlsx
 metrics/config.py     # đọc teams.yml, CSV ticket tháng, env
 metrics/normalize.py  # raw JSON -> DataFrame (UTC, schema chung, ghi CSV an toàn)
-metrics/classify.py   # rule phân loại comment (Nhật + Anh)
+metrics/classify.py   # rule phân loại comment + phase (Nhật + Anh)
 metrics/join.py       # tách mã ticket từ PR, join PR-ticket
 metrics/difficulty.py # heuristic độ khó ticket
 metrics/report.py     # pipeline: scope -> classify -> join -> difficulty -> metrics, retro, export CSV
 metrics/html_report.py # HTML report tự chứa (SVG chart, bảng sort/filter)
+metrics/excel_report.py # 6 sheet Excel cho manager (Excel Table, UTC naive, chặn formula)
 make_demo_data.py     # sinh data giả deterministic để chạy thử report
 ```
 
-Design: `docs/superpowers/specs/2026-12-26-project-metrics-design.md`, `docs/superpowers/specs/2026-12-26-html-report-design.md`
+Design: `docs/superpowers/specs/2026-12-26-project-metrics-design.md`, `docs/superpowers/specs/2026-12-26-html-report-design.md`, `docs/superpowers/specs/2026-12-28-excel-report-design.md`
