@@ -8,7 +8,5 @@ teams:
       repos: []
     github:
       repos: [o/r]
-    backlog:
-      projects: []
     jira:
       projects: [J]

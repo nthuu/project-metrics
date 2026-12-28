@@ -287,14 +287,12 @@ def test_fetch_backlog_connector_end_to_end():
         "priority": {"name": "High"}, "created": "2026-01-02T00:00:00Z",
         "updated": "2026-01-02T00:00:00Z", "category": [],
     }
-    seen_params = []
+    seen_urls = []
 
     def handler(url, headers, params):
-        seen_params.append(params)
-        if url.endswith("/projects/EX"):
-            return _HttpResp(200, {"id": 1, "projectKey": "EX"})
-        if url.endswith("/issues"):
-            return _HttpResp(200, [issue])
+        seen_urls.append(url)
+        if url.endswith("/issues/EX-1"):
+            return _HttpResp(200, issue)
         if url.endswith("/comments"):
             return _HttpResp(200, [{
                 "createdUser": {"name": "bob"}, "created": "2026-01-02T01:00:00Z",
@@ -302,12 +300,11 @@ def test_fetch_backlog_connector_end_to_end():
             }])
         return _HttpResp(200, [])
 
-    out = fetch.fetch_backlog(["EX"], set(), dt.date(2026, 1, 1), dt.date(2026, 1, 31),
+    out = fetch.fetch_backlog({"EX-1"}, dt.date(2026, 1, 1), dt.date(2026, 1, 31),
                               "space", "secret", http=_Http(handler))
     assert len(out["tickets"]) == 1 and out["tickets"][0]["project"] == "EX"
     assert out["ticket_comments"][0]["body"] == "バグ"
-    called_api_key = [p for p in seen_params if "apiKey" in p]
-    assert called_api_key and called_api_key[0]["apiKey"] == "secret"
+    assert not any("/projects/" in url or url.endswith("/issues") for url in seen_urls)
 
 
 def test_fetch_jira_connector_end_to_end():
@@ -567,13 +564,12 @@ def test_main_supplements_ticket_keys_from_prs(tmp_path, monkeypatch):
         "  a:\n"
         "    members: [{name: x, github: alice}]\n"
         "    github: {repos: [o/r]}\n"
-        "    backlog: {projects: [B]}\n"
         "    jira: {projects: [J]}\n",
         encoding="utf-8",
     )
     tdir = tmp_path / "teams" / "a"
     tdir.mkdir(parents=True)
-    (tdir / "tickets-2026-01.csv").write_text("key\nJ-1\n", encoding="utf-8")
+    (tdir / "tickets-2026-01.csv").write_text("key\nJ-1\nB-1\n", encoding="utf-8")
     pr = {"number": 1, "title": "Fix J-9 B-5", "description": "", "branch": "b",
           "created": "2026-01-05T00:00:00Z", "merged_at": None, "state": "open"}
     seen = {}
@@ -583,24 +579,33 @@ def test_main_supplements_ticket_keys_from_prs(tmp_path, monkeypatch):
 
     def fake_jira(projects, keys, since, until, base_url, email, token,
                   story_points_field=None):
-        seen["keys"] = set(keys)
+        seen["jira"] = set(keys)
+        return {"tickets": [], "ticket_comments": []}
+
+    def fake_backlog(keys, since, until, space, api_key):
+        seen["backlog"] = set(keys)
         return {"tickets": [], "ticket_comments": []}
 
     monkeypatch.setattr(fetch, "fetch_github", fake_github)
     monkeypatch.setattr(fetch, "fetch_jira", fake_jira)
+    monkeypatch.setattr(fetch, "fetch_backlog", fake_backlog)
     monkeypatch.setenv("GITHUB_TOKEN", "tok")
     monkeypatch.setenv("JIRA_BASE_URL", "https://jira.example")
     monkeypatch.setenv("JIRA_EMAIL", "e@x")
     monkeypatch.setenv("JIRA_API_TOKEN", "tok")
+    monkeypatch.setenv("BACKLOG_SPACE", "space")
+    monkeypatch.setenv("BACKLOG_API_KEY", "key")
     fetch.main([
-        "--sources", "jira,github", "--team", "a",
+        "--sources", "jira,backlog,github", "--team", "a",
         "--from", "2026-01-01", "--to", "2026-01-31",
         "--teams", str(teams), "--teams-dir", str(tmp_path / "teams"),
         "--out", str(tmp_path / "raw"),
     ])
-    assert seen["keys"] == {"J-1", "J-9"}
+    assert seen["jira"] == {"J-1", "B-1", "J-9", "B-5"}
+    assert seen["backlog"] == {"J-1", "B-1", "J-9", "B-5"}
     assert (tmp_path / "raw" / "a" / "github.json").exists()
     assert (tmp_path / "raw" / "a" / "jira.json").exists()
+    assert (tmp_path / "raw" / "a" / "backlog.json").exists()
 
 
 def _azure_pr_raw(number, title):

@@ -256,7 +256,6 @@ def generate_demo_data(
             )
         teams_lines.append(f"    azure:\n      repos: [{meta['azure_repo']}]")
         teams_lines.append(f"    github:\n      repos: [{meta['github_repo']}]")
-        teams_lines.append(f"    backlog:\n      projects: [{meta['backlog_proj']}]")
         teams_lines.append(f"    jira:\n      projects: [{meta['jira_proj']}]")
     (out / "teams.yml").write_text("\n".join(teams_lines) + "\n", encoding="utf-8")
 

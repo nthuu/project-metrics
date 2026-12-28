@@ -26,7 +26,7 @@ python -m venv .venv
 | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN` | Jira Cloud (vd `https://your-domain.atlassian.net`) |
 | `JIRA_STORY_POINTS_FIELD` | Custom field ID story point (vd `customfield_10016`), có thể để trống |
 
-2. Sửa `teams.yml`: khai báo từng team gồm `members` (số thành viên dùng tính chỉ số đầu người), repo Azure/GitHub, project Backlog/Jira. Không khai báo `azure`/`github` (hoặc bỏ trống `repos`) = lấy tất cả repo trong mọi `AZURE_PROJECT` / `GITHUB_ORG`; `repos: []` = không lấy nguồn đó.
+2. Sửa `teams.yml`: khai báo từng team gồm `members` (số thành viên dùng tính chỉ số đầu người), repo Azure/GitHub, project Jira. Không khai báo `azure`/`github` (hoặc bỏ trống `repos`) = lấy tất cả repo trong mọi `AZURE_PROJECT` / `GITHUB_ORG`; `repos: []` = không lấy nguồn đó. Backlog không cần khai báo project: ticket được fetch theo ID (key trong CSV tháng và key trích từ PR); prefix project Backlog lấy từ các key trong CSV.
 
 3. Danh sách ticket team làm trong tháng: `teams/<team>/tickets-YYYY-MM.csv`, cột `key`:
 

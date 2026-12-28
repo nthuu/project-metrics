@@ -337,7 +337,6 @@ def build_team_report(
     src = team_sources(cfg)
     azure_repos = set(src["azure_repos"])
     github_repos = set(src["github_repos"])
-    project_keys = sorted(set(src["backlog_projects"]) | set(src["jira_projects"]))
 
     team_dir = Path(data_dir) / team
     data = load_all(team_dir if team_dir.is_dir() else data_dir)
@@ -354,10 +353,13 @@ def build_team_report(
         | ((pr_comments["source"] == "github") & _matches_repo(pr_comments["repo"], github_repos))
     ].copy()
 
-    prs = attach_ticket_keys(prs, project_keys)
-
     months = months_window(year_month, prev_months + 1)
     month_keys = ticket_keys_by_month(team, months, teams_dir=teams_dir)
+    # Backlog is fetched by ticket ID; CSV keys provide its project prefixes.
+    csv_prefixes = {k.split("-", 1)[0] for keys in month_keys.values() for k in keys if "-" in k}
+    project_keys = sorted(set(src["jira_projects"]) | csv_prefixes)
+    prs = attach_ticket_keys(prs, project_keys)
+
     for ym in months:
         s_ym, e_ym = _month_bounds(ym)
         month_keys[ym] = month_keys.get(ym, set()) | _pr_ticket_keys_in_month(prs, s_ym, e_ym)

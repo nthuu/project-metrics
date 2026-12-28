@@ -423,14 +423,10 @@ def fetch_azure(repos, since: dt.date, until: dt.date, org: str,
     return {"prs": prs, "pr_comments": comments}
 
 
-def fetch_backlog(projects, keys, since: dt.date, until: dt.date, space: str, api_key: str,
+def fetch_backlog(keys, since: dt.date, until: dt.date, space: str, api_key: str,
                   *, http=None) -> dict:
     http = http or requests.Session()
     base = f"https://{space}.backlog.com/api/v2"
-    project_ids = {}
-    for key in projects:
-        info = request_json(http, f"{base}/projects/{key}", params={"apiKey": api_key})
-        project_ids[info["id"]] = info.get("projectKey", key)
     tickets, comments = [], []
     seen = set()
     _, end_excl = fetch_window(since, until)
@@ -440,33 +436,10 @@ def fetch_backlog(projects, keys, since: dt.date, until: dt.date, space: str, ap
         if key in seen or not before_end(raw.get("created"), end_excl):
             return
         seen.add(key)
-        project = project_ids.get(raw.get("projectId")) or (key.split("-")[0] if key else "")
-        tickets.append(map_backlog_issue(raw, project))
+        tickets.append(map_backlog_issue(raw, key.split("-")[0] if key else ""))
 
-    def scan_issues(params):
-        offset = 0
-        while True:
-            batch = request_json(http, f"{base}/issues", params={
-                "apiKey": api_key, "count": 100, "offset": offset, **params,
-            })
-            for raw in batch or []:
-                add_issue(raw)
-            if not batch or len(batch) < 100:
-                break
-            offset += 100
-
-    log.info("backlog: %d project(s), %d ticket key(s) %s..%s",
-             len(project_ids), len(keys), since, until)
-    for pid in project_ids:
-        scan_issues({"projectId[]": pid, "updatedSince": since.isoformat()})
-        # still-open issues that were not updated within the window
-        scan_issues({"projectId[]": pid, "statusId[]": [1, 2]})
-        log.info("backlog: project %s -> %d ticket(s) so far",
-                 project_ids[pid], len(tickets))
-
+    log.info("backlog: %d ticket key(s) %s..%s", len(keys), since, until)
     for key in sorted(keys):
-        if key in seen:
-            continue
         try:
             add_issue(request_json(http, f"{base}/issues/{key}", params={"apiKey": api_key}))
         except requests.HTTPError as exc:
@@ -630,7 +603,7 @@ def main(argv=None):
                 authors=github_authors,
             ),
             "backlog": lambda: fetch_backlog(
-                sources_cfg["backlog_projects"], ticket_keys, args.from_date, args.to_date,
+                ticket_keys, args.from_date, args.to_date,
                 env["BACKLOG_SPACE"], env["BACKLOG_API_KEY"],
             ),
             "jira": lambda: fetch_jira(
@@ -654,7 +627,8 @@ def main(argv=None):
             cutoff, end_excl = fetch_window(args.from_date, args.to_date)
             project_keys = set()
             if "backlog" in ticket_names:
-                project_keys |= set(sources_cfg["backlog_projects"])
+                # Backlog is fetched by ticket ID; CSV keys provide its project prefixes.
+                project_keys |= {k.split("-", 1)[0] for k in ticket_keys if "-" in k}
             if "jira" in ticket_names:
                 project_keys |= set(sources_cfg["jira_projects"])
             project_keys = sorted(project_keys)

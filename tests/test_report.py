@@ -30,7 +30,6 @@ def _setup(
         f"{member_lines}\n"
         f"    azure: {{repos: {_ylist(list(azure_repos))}}}\n"
         f"    github: {{repos: {_ylist(list(github_repos))}}}\n"
-        "    backlog: {projects: []}\n"
         f"    jira: {{projects: {_ylist(list(jira_projects))}}}\n",
         encoding="utf-8",
     )
@@ -439,6 +438,20 @@ def test_report_supplement_key_without_ticket_record(tmp_path):
     assert rep["month_keys"] == {"J-9"}
     assert rep["current"]["tickets"]["in_list"] == 1
     assert rep["current"]["tickets"]["completion_rate"] == 0.0
+
+
+def test_report_supplement_backlog_key_uses_csv_prefix(tmp_path):
+    github = {
+        "prs": [{"source": "github", "repo": "o/r", "number": 1,
+                 "title": "EX-2 fix", "branch": "b", "author": "alice",
+                 "state": "open", "created": "2026-01-05T00:00:00Z",
+                 "merged_at": None}],
+        "pr_comments": [],
+    }
+    rep = _report(
+        tmp_path, months={"2026-01": ["EX-1"]}, github=github, jira_projects=(),
+    )
+    assert rep["month_keys"] == {"EX-1", "EX-2"}
 
 
 def test_build_team_report_reads_team_subdir(tmp_path):

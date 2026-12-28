@@ -35,7 +35,6 @@ def resolve_env(environ=None, dotenv_path=".env") -> dict[str, str]:
 SOURCE_KEYS = {
     "azure": ("repos", "azure_repos"),
     "github": ("repos", "github_repos"),
-    "backlog": ("projects", "backlog_projects"),
     "jira": ("projects", "jira_projects"),
 }
 

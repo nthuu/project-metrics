@@ -13,13 +13,11 @@ def test_load_teams_and_unique_sources(tmp_path):
         "    members: [{name: x}, {name: y}]\n"
         "    azure: {repos: [r1]}\n"
         "    github: {repos: [o/r1]}\n"
-        "    backlog: {projects: [P]}\n"
         "    jira: {projects: [J]}\n"
         "  b:\n"
         "    members: [{name: z}]\n"
         "    azure: {repos: [r1, r2]}\n"
         "    github: {repos: [o/r1]}\n"
-        "    backlog: {projects: [P, Q]}\n"
         "    jira: {projects: [J]}\n",
         encoding="utf-8",
     )
@@ -28,7 +26,6 @@ def test_load_teams_and_unique_sources(tmp_path):
     assert unique_sources(teams) == {
         "azure_repos": ["r1", "r2"],
         "github_repos": ["o/r1"],
-        "backlog_projects": ["P", "Q"],
         "jira_projects": ["J"],
     }
 
@@ -96,7 +93,6 @@ def test_team_scope_helpers(tmp_path):
         "    members: [{name: x}]\n"
         "    azure: {repos: [r1]}\n"
         "    github: {repos: [o/r]}\n"
-        "    backlog: {projects: [P]}\n"
         "    jira: {projects: [J]}\n",
         encoding="utf-8",
     )
@@ -104,7 +100,7 @@ def test_team_scope_helpers(tmp_path):
     teams = load_teams(p)
     assert team_sources(teams["a"]) == {
         "azure_repos": ["r1"], "github_repos": ["o/r"],
-        "backlog_projects": ["P"], "jira_projects": ["J"],
+        "jira_projects": ["J"],
     }
     assert us(teams)["jira_projects"] == ["J"]
 
