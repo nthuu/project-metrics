@@ -33,3 +33,66 @@ def test_report_cli_writes_csv_html_and_excel(tmp_path):
     assert report_xlsx.exists()
     assert str(report_xlsx) in r.stdout
     assert len(load_workbook(report_xlsx).sheetnames) == 6
+
+
+def test_report_cli_range_and_default_period(tmp_path):
+    import shutil
+
+    teams_dir = tmp_path / "teams"
+    shutil.copytree(ROOT / "tests/fixtures/teams", teams_dir)
+    (teams_dir / "team-a" / "tickets-2026-02.csv").write_text("key\nJ-2\n", encoding="utf-8")
+    base_env = os.environ | {
+        "DATA_DIR": str(ROOT / "tests/fixtures/raw"),
+        "TEAMS_PATH": str(ROOT / "tests/fixtures/teams.yml"),
+        "TEAMS_DIR": str(teams_dir),
+        "PROCESSED_DIR": str(tmp_path / "processed"),
+    }
+
+    def run(reports_name, *args):
+        env = base_env | {"REPORTS_DIR": str(tmp_path / reports_name)}
+        return subprocess.run(
+            [sys.executable, str(ROOT / "report.py"), "--team", "team-a", *args],
+            env=env, capture_output=True, text=True, encoding="utf-8",
+        )
+
+    r = run("reports_range", "--from-month", "2026-01", "--to-month", "2026-02")
+    assert r.returncode == 0, r.stderr
+    assert "Kỳ: 2026-01 – 2026-02" in r.stdout
+    for ext in ("html", "xlsx"):
+        assert (tmp_path / "reports_range" / f"team-a-2026-01_2026-02.{ext}").exists()
+
+    r = run("reports_default")
+    assert r.returncode == 0, r.stderr
+    assert (tmp_path / "reports_default" / "team-a-2026-01_2026-02.html").exists()
+    assert (tmp_path / "reports_default" / "team-a-2026-01_2026-02.xlsx").exists()
+
+    r = run("reports_from", "--from-month", "2026-02")
+    assert r.returncode == 0, r.stderr
+    assert (tmp_path / "reports_from" / "team-a-2026-02.html").exists()
+    assert (tmp_path / "reports_from" / "team-a-2026-02.xlsx").exists()
+
+    r = run("reports_to", "--to-month", "2026-01")
+    assert r.returncode == 0, r.stderr
+    assert (tmp_path / "reports_to" / "team-a-2026-01.html").exists()
+    assert (tmp_path / "reports_to" / "team-a-2026-01.xlsx").exists()
+
+
+def test_report_cli_rejects_bad_period_flags(tmp_path):
+    env = os.environ | {
+        "DATA_DIR": str(ROOT / "tests/fixtures/raw"),
+        "TEAMS_PATH": str(ROOT / "tests/fixtures/teams.yml"),
+        "TEAMS_DIR": str(ROOT / "tests/fixtures/teams"),
+        "PROCESSED_DIR": str(tmp_path / "processed"),
+        "REPORTS_DIR": str(tmp_path / "reports"),
+    }
+    cases = [
+        ["--month", "2026-01", "--from-month", "2026-01"],
+        ["--from-month", "2026-03", "--to-month", "2026-01"],
+        ["--from-month", "2026-13"],
+    ]
+    for args in cases:
+        r = subprocess.run(
+            [sys.executable, str(ROOT / "report.py"), "--team", "team-a", *args],
+            env=env, capture_output=True, text=True, encoding="utf-8",
+        )
+        assert r.returncode != 0, args
