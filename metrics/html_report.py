@@ -767,27 +767,6 @@ h1 {{
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }}
-.stamp {{
-  position: absolute;
-  top: 72px;
-  right: 44px;
-  width: 86px;
-  height: 86px;
-  display: grid;
-  place-content: center;
-  text-align: center;
-  color: var(--red);
-  border: 2.5px solid var(--red);
-  outline: 1px solid var(--red);
-  outline-offset: -6px;
-  font-family: var(--serif);
-  font-weight: 600;
-  font-size: 13px;
-  line-height: 1.25;
-  transform: rotate(-4deg);
-  opacity: .85;
-  pointer-events: none;
-}}
 .layout {{
   display: grid;
   grid-template-columns: 168px minmax(0, 1fr);
@@ -1119,7 +1098,6 @@ figcaption + .chart {{ margin-top: 4px; }}
     border-right: 0;
   }}
   .sheet::before {{ display: none; }}
-  .stamp {{ display: none; }}
   .masthead-meta > span:not(.lang-switch) {{
     padding-right: 14px;
   }}
@@ -1189,7 +1167,6 @@ figcaption + .chart {{ margin-top: 4px; }}
         <div><dt>{_t("sig.linked", "PR có gắn ticket")}</dt><dd>{_esc(_pct(pr.get("prs_with_ticket_ratio")))}</dd></div>
       </dl>
     </div>
-    <div class="stamp" aria-hidden="true">振り返り<br>{_esc(month)}</div>
   </header>
 
   <div class="layout">
