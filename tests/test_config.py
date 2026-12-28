@@ -138,3 +138,21 @@ def test_resolve_env_prefers_machine_env_then_dotenv(tmp_path):
     assert env["BACKLOG_API_KEY"] == "file-key"     # missing -> .env
     assert env["JIRA_BASE_URL"] == "https://jira.example"
     assert "AZURE_ORG" not in env
+
+
+def test_available_months_scans_ticket_csv_files(tmp_path):
+    from metrics.config import available_months
+
+    tdir = tmp_path / "teams" / "t"
+    tdir.mkdir(parents=True)
+    (tdir / "tickets-2026-02.csv").write_text("key\n", encoding="utf-8")
+    (tdir / "tickets-2026-01.csv").write_text("key\n", encoding="utf-8")
+    (tdir / "notes.txt").write_text("x", encoding="utf-8")
+    (tdir / "tickets-2026-1.csv").write_text("key\n", encoding="utf-8")
+    assert available_months("t", tmp_path / "teams") == ["2026-01", "2026-02"]
+
+
+def test_available_months_missing_team_returns_empty(tmp_path):
+    from metrics.config import available_months
+
+    assert available_months("nope", tmp_path / "teams") == []

@@ -1,6 +1,7 @@
 import csv
 import datetime as dt
 import os
+import re
 from pathlib import Path
 
 import yaml
@@ -46,6 +47,24 @@ def load_teams(path="teams.yml") -> dict[str, dict]:
 
 def list_teams(path="teams.yml") -> list[str]:
     return list(load_teams(path))
+
+
+_TICKET_MONTH_RE = re.compile(r"^tickets-(\d{4}-\d{2})\.csv$")
+
+
+def available_months(team: str, teams_dir="teams") -> list[str]:
+    """Months (YYYY-MM) for which the team has a tickets-YYYY-MM.csv file."""
+    directory = Path(teams_dir) / team
+    if not directory.is_dir():
+        return []
+    months = set()
+    for path in directory.iterdir():
+        if not path.is_file():
+            continue
+        match = _TICKET_MONTH_RE.match(path.name)
+        if match:
+            months.add(match.group(1))
+    return sorted(months)
 
 
 def team_sources(team_cfg: dict) -> dict:
