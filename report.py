@@ -33,7 +33,7 @@ def main(argv=None):
     else:
         months = available_months(team, args.teams_dir)
         fallback = dt.date.today().strftime("%Y-%m")
-        from_month = args.from_month or (months[0] if months else fallback)
+        from_month = args.from_month or (months[0] if months else (args.to_month or fallback))
         to_month = args.to_month or (months[-1] if months else from_month)
     try:
         report = build_team_report(

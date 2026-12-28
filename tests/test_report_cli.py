@@ -96,3 +96,33 @@ def test_report_cli_rejects_bad_period_flags(tmp_path):
             env=env, capture_output=True, text=True, encoding="utf-8",
         )
         assert r.returncode != 0, args
+
+
+def test_report_cli_partial_bounds_without_csv_months(tmp_path):
+    empty_teams = tmp_path / "teams"
+    empty_teams.mkdir()
+    base_env = os.environ | {
+        "DATA_DIR": str(ROOT / "tests/fixtures/raw"),
+        "TEAMS_PATH": str(ROOT / "tests/fixtures/teams.yml"),
+        "TEAMS_DIR": str(empty_teams),
+        "PROCESSED_DIR": str(tmp_path / "processed"),
+    }
+
+    env = base_env | {"REPORTS_DIR": str(tmp_path / "to_only")}
+    r = subprocess.run(
+        [sys.executable, str(ROOT / "report.py"), "--team", "team-a", "--to-month", "2026-01"],
+        env=env, capture_output=True, text=True, encoding="utf-8",
+    )
+    assert r.returncode == 0, r.stderr
+    assert "Tháng: 2026-01" in r.stdout
+    assert (tmp_path / "to_only" / "team-a-2026-01.html").exists()
+    assert (tmp_path / "to_only" / "team-a-2026-01.xlsx").exists()
+
+    env = base_env | {"REPORTS_DIR": str(tmp_path / "from_only")}
+    r = subprocess.run(
+        [sys.executable, str(ROOT / "report.py"), "--team", "team-a", "--from-month", "2026-02"],
+        env=env, capture_output=True, text=True, encoding="utf-8",
+    )
+    assert r.returncode == 0, r.stderr
+    assert "Tháng: 2026-02" in r.stdout
+    assert (tmp_path / "from_only" / "team-a-2026-02.html").exists()
