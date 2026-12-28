@@ -466,3 +466,40 @@ def test_build_team_report_reads_team_subdir(tmp_path):
     nested = build_team_report("team-a", "2026-01", data_dir=root, **kwargs)
     assert nested["current"] == flat["current"]
     assert flat["current"]["tickets"]["in_list"] > 0
+
+
+def test_report_exposes_month_keys_by_month_and_links(tmp_path):
+    github = {
+        "prs": [{
+            "source": "github", "repo": "o/r", "number": 1, "title": "J-2 fix",
+            "branch": "j-2", "author": "alice", "state": "open",
+            "created": "2026-01-02T00:00:00Z", "merged_at": None,
+        }],
+        "pr_comments": [],
+    }
+    jira = {
+        "tickets": [
+            {"source": "jira", "key": "J-1", "project": "J", "title": "T1",
+             "status": "Done", "status_category": "done", "type": "Story",
+             "created": "2025-12-01T00:00:00Z", "updated": "2025-12-02T00:00:00Z",
+             "closed": "2025-12-02T00:00:00Z"},
+            {"source": "jira", "key": "J-2", "project": "J", "title": "T2",
+             "status": "Open", "status_category": "open", "type": "Story",
+             "created": "2026-01-02T00:00:00Z", "updated": "2026-01-02T00:00:00Z",
+             "closed": None},
+        ],
+        "ticket_comments": [{
+            "source": "jira", "ticket_key": "J-1", "author": "a",
+            "created": "2026-01-02T00:00:00Z", "body": "実装しました",
+        }],
+    }
+    rep = _report(
+        tmp_path, prev_months=1,
+        months={"2025-12": ["J-1"], "2026-01": ["J-1"]},
+        github=github, jira=jira,
+    )
+    assert rep["month_keys"] == {"J-1", "J-2"}
+    assert rep["month_keys_by_month"] == {"2025-12": {"J-1"}, "2026-01": {"J-1", "J-2"}}
+    assert list(rep["links"].columns) == ["ticket_key", "pr_source", "repo", "number"]
+    assert list(rep["links"]["ticket_key"]) == ["J-2"]
+    assert list(rep["frames"]["ticket_comments"]["phase"]) == ["implementation"]

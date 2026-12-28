@@ -405,6 +405,8 @@ def build_team_report(
         "examples": _examples(pr_comments, ticket_comments, s, e),
         "repeated": _repeated_comments(pr_comments, ticket_comments, s, e),
         "month_keys": month_keys.get(year_month, set()),
+        "month_keys_by_month": {ym: set(keys) for ym, keys in month_keys.items()},
+        "links": links,
         "frames": {
             "tickets": tickets,
             "prs": prs,
