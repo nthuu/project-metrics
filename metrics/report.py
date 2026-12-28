@@ -303,8 +303,7 @@ def _examples(pr_comments, ticket_comments, start, end, limit=2, max_len=160) ->
     return out
 
 
-def _repeated_comments(pr_comments, ticket_comments, start, end,
-                       min_count: int = 2, limit: int = 10) -> dict:
+def _group_comments(pr_comments, ticket_comments, start, end) -> dict:
     groups = {}
     for kind, df in (("pr", pr_comments), ("ticket", ticket_comments)):
         if df is None or df.empty:
@@ -323,14 +322,71 @@ def _repeated_comments(pr_comments, ticket_comments, start, end,
             g = groups.get(key)
             if g is None:
                 g = {"body": text, "label": row["label"], "count": 0,
-                     "pr_count": 0, "ticket_count": 0}
+                     "pr_count": 0, "ticket_count": 0, "by_month": {}}
                 groups[key] = g
             g["count"] += 1
             g[f"{kind}_count"] += 1
+            ym = row["created"].strftime("%Y-%m")
+            g["by_month"][ym] = g["by_month"].get(ym, 0) + 1
+    return groups
+
+
+def _repeated_comments(pr_comments, ticket_comments, start, end,
+                       min_count: int = 2, limit: int = 10) -> dict:
+    groups = _group_comments(pr_comments, ticket_comments, start, end)
     dup = [g for g in groups.values() if g["count"] >= min_count]
     dup.sort(key=lambda g: (-g["count"], g["body"].casefold()))
+    items = [
+        {k: g[k] for k in ("body", "label", "count", "pr_count", "ticket_count")}
+        for g in dup[:limit]
+    ]
     return {
-        "items": dup[:limit],
+        "items": items,
+        "comment_count": sum(g["count"] for g in dup),
+        "group_count": len(dup),
+        "min_count": min_count,
+    }
+
+
+def _repeated_comments_by_month(pr_comments, ticket_comments, months,
+                                min_count: int = 2, limit: int = 10) -> dict:
+    months = list(months)
+    if not months:
+        return {
+            "months": [],
+            "by_month": {},
+            "items": [],
+            "comment_count": 0,
+            "group_count": 0,
+            "min_count": min_count,
+        }
+    start, _ = _month_bounds(months[0])
+    _, end = _month_bounds(months[-1])
+    groups = _group_comments(pr_comments, ticket_comments, start, end)
+    dup = [g for g in groups.values() if g["count"] >= min_count]
+    dup.sort(key=lambda g: (-g["count"], g["body"].casefold()))
+    by_month = {ym: {"comment_count": 0, "group_count": 0} for ym in months}
+    for g in dup:
+        for ym in months:
+            n = g["by_month"].get(ym, 0)
+            if n:
+                by_month[ym]["comment_count"] += n
+                by_month[ym]["group_count"] += 1
+    items = [
+        {
+            "body": g["body"],
+            "label": g["label"],
+            "count": g["count"],
+            "pr_count": g["pr_count"],
+            "ticket_count": g["ticket_count"],
+            "by_month": {ym: g["by_month"].get(ym, 0) for ym in months},
+        }
+        for g in dup[:limit]
+    ]
+    return {
+        "months": months,
+        "by_month": by_month,
+        "items": items,
         "comment_count": sum(g["count"] for g in dup),
         "group_count": len(dup),
         "min_count": min_count,
@@ -434,6 +490,7 @@ def build_team_report(
         prev = None
     s = _month_bounds(from_month)[0]
     e = _month_bounds(period_to)[1]
+    month_list = [t["month"] for t in trend]
     return {
         "team": team,
         "from_month": from_month,
@@ -444,6 +501,9 @@ def build_team_report(
         "retro": _retro_points(current, prev),
         "examples": _examples(pr_comments, ticket_comments, s, e),
         "repeated": _repeated_comments(pr_comments, ticket_comments, s, e),
+        "repeated_by_month": _repeated_comments_by_month(
+            pr_comments, ticket_comments, month_list,
+        ),
         "month_keys": scope_keys,
         "month_keys_by_month": {ym: set(keys) for ym, keys in month_keys.items()},
         "links": links,

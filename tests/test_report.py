@@ -331,6 +331,121 @@ def test_report_repeated_comments(tmp_path):
     assert item["body"].casefold() == "must fix"
 
 
+def test_report_repeated_by_month_range(tmp_path):
+    def pr(number):
+        return {"source": "github", "repo": "o/r", "number": number, "title": f"PR {number}",
+                "branch": f"b{number}", "author": "alice", "state": "open",
+                "created": "2026-01-02T00:00:00Z"}
+
+    pr_comments = [
+        ("must fix", "2026-01-10T00:00:00Z", "bob"),
+        ("Must  Fix", "2026-02-10T00:00:00Z", "bob"),
+        ("must fix", "2026-02-20T00:00:00Z", "bob"),
+        ("must fix", "2026-03-05T00:00:00Z", "bob"),
+        ("LGTM", "2026-01-11T00:00:00Z", "bob"),
+        ("LGTM", "2026-01-12T00:00:00Z", "bob"),
+        ("unique note", "2026-01-13T00:00:00Z", "bob"),
+        ("must fix", "2025-12-31T00:00:00Z", "bob"),
+        ("must fix", "2026-04-01T00:00:00Z", "bob"),
+        ("must fix", "2026-02-11T00:00:00Z", "dependabot[bot]"),
+        ("", "2026-02-12T00:00:00Z", "bob"),
+    ]
+    github = {
+        "prs": [pr(i) for i in range(1, len(pr_comments) + 1)],
+        "pr_comments": [
+            {"source": "github", "repo": "o/r", "pr_number": i, "kind": "review_comment",
+             "author": author, "created": created, "body": body}
+            for i, (body, created, author) in enumerate(pr_comments, start=1)
+        ],
+    }
+    jira = {
+        "tickets": [{"source": "jira", "key": "J-1", "project": "J", "type": "Story",
+                     "status": "Open", "status_category": "open",
+                     "created": "2026-01-01T00:00:00Z",
+                     "updated": "2026-01-01T00:00:00Z", "closed": None}],
+        "ticket_comments": [
+            {"source": "jira", "ticket_key": "J-1", "author": "alice",
+             "created": "2026-03-01T00:00:00Z", "body": "must fix"},
+        ],
+    }
+    rep = _report(
+        tmp_path, month="2026-01", to_month="2026-03",
+        months={"2026-01": ["J-1"], "2026-02": ["J-1"], "2026-03": ["J-1"]},
+        github=github, jira=jira,
+    )
+    out = rep["repeated_by_month"]
+    assert out["months"] == ["2026-01", "2026-02", "2026-03"]
+    assert out["min_count"] == 2
+    assert out["group_count"] == 2
+    assert out["comment_count"] == 7
+    assert out["by_month"] == {
+        "2026-01": {"comment_count": 3, "group_count": 2},
+        "2026-02": {"comment_count": 2, "group_count": 1},
+        "2026-03": {"comment_count": 2, "group_count": 1},
+    }
+    assert out["items"] == [
+        {"body": "must fix", "label": "blocker", "count": 5,
+         "pr_count": 4, "ticket_count": 1,
+         "by_month": {"2026-01": 1, "2026-02": 2, "2026-03": 2}},
+        {"body": "LGTM", "label": "praise", "count": 2,
+         "pr_count": 2, "ticket_count": 0,
+         "by_month": {"2026-01": 2, "2026-02": 0, "2026-03": 0}},
+    ]
+
+
+def test_repeated_by_month_uses_trend_window_in_single_month_mode(tmp_path):
+    github = {
+        "prs": [{"source": "github", "repo": "o/r", "number": 1, "title": "PR 1",
+                 "branch": "p1", "author": "alice", "state": "open",
+                 "created": "2026-02-01T00:00:00Z"}],
+        "pr_comments": [
+            {"source": "github", "repo": "o/r", "pr_number": 1, "kind": "review_comment",
+             "author": "bob", "created": "2026-02-10T00:00:00Z", "body": "must fix"},
+            {"source": "github", "repo": "o/r", "pr_number": 1, "kind": "review_comment",
+             "author": "bob", "created": "2026-03-10T00:00:00Z", "body": "must fix"},
+        ],
+    }
+    rep = _report(
+        tmp_path, month="2026-03", prev_months=1,
+        months={"2026-02": [], "2026-03": []}, github=github,
+    )
+    assert rep["months"] == ["2026-02", "2026-03"]
+    assert rep["repeated"]["group_count"] == 0
+    out = rep["repeated_by_month"]
+    assert out["months"] == ["2026-02", "2026-03"]
+    assert out["group_count"] == 1
+    assert out["comment_count"] == 2
+    assert out["by_month"] == {
+        "2026-02": {"comment_count": 1, "group_count": 1},
+        "2026-03": {"comment_count": 1, "group_count": 1},
+    }
+    assert out["items"][0]["by_month"] == {"2026-02": 1, "2026-03": 1}
+
+
+def test_repeated_by_month_limits_items_but_counts_all_groups(tmp_path):
+    bodies = []
+    for i in range(11):
+        bodies.extend([f"issue {i:02d}", f"issue {i:02d}"])
+    github = {
+        "prs": [{"source": "github", "repo": "o/r", "number": 1, "title": "PR 1",
+                 "branch": "p1", "author": "alice", "state": "open",
+                 "created": "2026-01-01T00:00:00Z"}],
+        "pr_comments": [
+            {"source": "github", "repo": "o/r", "pr_number": 1, "kind": "review_comment",
+             "author": "bob",
+             "created": f"2026-01-02T00:{i:02d}:00Z", "body": body}
+            for i, body in enumerate(bodies)
+        ],
+    }
+    rep = _report(tmp_path, months={"2026-01": []}, github=github)
+    out = rep["repeated_by_month"]
+    assert out["group_count"] == 11
+    assert out["comment_count"] == 22
+    assert len(out["items"]) == 10
+    assert [item["body"] for item in out["items"]] == [f"issue {i:02d}" for i in range(10)]
+    assert out["by_month"]["2026-01"] == {"comment_count": 22, "group_count": 11}
+
+
 def test_report_azure_repo_identity_scoped_by_project(tmp_path):
     def pr(repo, number):
         return {"source": "azure", "repo": repo, "number": number, "title": "t",
