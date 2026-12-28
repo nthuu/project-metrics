@@ -8,6 +8,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.table import Table, TableStyleInfo
 
+from metrics.classify import LABELS, PHASES, PHASE_UNKNOWN
 from metrics.normalize import CSV_FORMULA_PREFIXES
 
 MAX_CELL_LEN = 32767
@@ -25,6 +26,12 @@ HEADERS_LOG = ["Ticket key", "Nguồn", "Ngày giờ (UTC)", "Nội dung"]
 HEADERS_PR = [
     "Nguồn", "Repo", "Số PR", "Tiêu đề", "Trạng thái", "Tạo lúc (UTC)",
     "Merge lúc (UTC)", "Ticket key", "Ticket tiêu đề", "Ticket status",
+]
+HEADERS_COMMENT = [
+    "Nguồn", "Loại", "Nơi", "Ngày giờ (UTC)", "Nhãn nội dung", "Phase", "Nội dung",
+]
+HEADERS_CROSSTAB = [
+    "Nhãn nội dung", *PHASES, PHASE_UNKNOWN, "Tổng",
 ]
 
 HEADER_FONT = Font(bold=True)
@@ -70,7 +77,8 @@ def _width_cap(header: str) -> int:
     return 40
 
 
-def _write_sheet(wb, title: str, table_name: str, headers: list[str], rows: list[list]):
+def _write_sheet(wb, title: str, table_name: str, headers: list[str], rows: list[list],
+                 make_table: bool = True):
     ws = wb.create_sheet(title=title)
     widths = [max(10, len(str(h)) + 2) for h in headers]
     for col, header in enumerate(headers, start=1):
@@ -97,7 +105,7 @@ def _write_sheet(wb, title: str, table_name: str, headers: list[str], rows: list
     ws.freeze_panes = "A2"
 
     last_col = get_column_letter(len(headers))
-    if rows:
+    if rows and make_table:
         table = Table(displayName=table_name, ref=f"A1:{last_col}{len(rows) + 1}")
         table.tableStyleInfo = TableStyleInfo(
             name="TableStyleMedium9", showFirstColumn=False, showLastColumn=False,
@@ -105,7 +113,7 @@ def _write_sheet(wb, title: str, table_name: str, headers: list[str], rows: list
         )
         ws.add_table(table)
     else:
-        ws.auto_filter.ref = f"A1:{last_col}1"
+        ws.auto_filter.ref = f"A1:{last_col}{len(rows) + 1}"
     return ws
 
 
@@ -268,6 +276,88 @@ def _pr_ticket_rows(report: dict) -> list[list]:
     return rows
 
 
+def _month_comment_items(report: dict) -> list[dict]:
+    frames = report.get("frames") or {}
+    start, end = _month_bounds(report["month"])
+    items = []
+
+    pr_comments = frames.get("pr_comments")
+    if pr_comments is not None and not pr_comments.empty:
+        created = pr_comments["created"]
+        mask = (
+            pr_comments["label"].notna()
+            & created.notna()
+            & (created >= start)
+            & (created < end)
+        )
+        for _, r in pr_comments[mask].iterrows():
+            number = r.get("pr_number")
+            number = int(number) if pd.notna(number) else ""
+            items.append({
+                "source": r.get("source"),
+                "kind": r.get("kind"),
+                "place": f"{r.get('repo')}#{number}",
+                "created": r.get("created"),
+                "label": r.get("label"),
+                "phase": r.get("phase"),
+                "body": r.get("body"),
+            })
+
+    ticket_comments = frames.get("ticket_comments")
+    if ticket_comments is not None and not ticket_comments.empty:
+        created = ticket_comments["created"]
+        mask = (
+            ticket_comments["label"].notna()
+            & created.notna()
+            & (created >= start)
+            & (created < end)
+        )
+        for _, r in ticket_comments[mask].iterrows():
+            items.append({
+                "source": r.get("source"),
+                "kind": "ticket_comment",
+                "place": r.get("ticket_key"),
+                "created": r.get("created"),
+                "label": r.get("label"),
+                "phase": r.get("phase"),
+                "body": r.get("body"),
+            })
+
+    items.sort(key=lambda c: (
+        str(c["source"] or ""), str(c["place"] or ""), str(c["kind"] or ""),
+    ))
+    items.sort(key=lambda c: c["created"], reverse=True)
+    return items
+
+
+def _comment_rows(report: dict) -> list[list]:
+    return [
+        [c["source"], c["kind"], c["place"], c["created"], c["label"], c["phase"], c["body"]]
+        for c in _month_comment_items(report)
+    ]
+
+
+def _crosstab_rows(comment_rows: list[list]) -> list[list]:
+    phases = [*PHASES, PHASE_UNKNOWN]
+    counts = {label: {phase: 0 for phase in phases} for label in LABELS}
+    for row in comment_rows:
+        label, phase = row[4], row[5]
+        if label in counts and phase in counts[label]:
+            counts[label][phase] += 1
+    rows = []
+    col_totals = {phase: 0 for phase in phases}
+    grand = 0
+    for label in LABELS:
+        values = [counts[label][phase] for phase in phases]
+        total = sum(values)
+        rows.append([label, *values, total])
+        for phase in phases:
+            col_totals[phase] += counts[label][phase]
+        grand += total
+    rows.append(["Tổng", *[col_totals[phase] for phase in phases], grand])
+    return rows
+
+
 def write_excel_report(report: dict, out_dir="reports", filename: str | None = None) -> Path:
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -285,6 +375,12 @@ def write_excel_report(report: dict, out_dir="reports", filename: str | None = N
     )
     _write_sheet(
         wb, "4 PR x Ticket", "Table4PRTicket", HEADERS_PR, _pr_ticket_rows(report),
+    )
+    comment_rows = _comment_rows(report)
+    _write_sheet(wb, "5 Comment", "Table5Comments", HEADERS_COMMENT, comment_rows)
+    _write_sheet(
+        wb, "6 Phân loại comment", "Table6CommentClass", HEADERS_CROSSTAB,
+        _crosstab_rows(comment_rows), make_table=bool(comment_rows),
     )
     wb.save(path)
     return path

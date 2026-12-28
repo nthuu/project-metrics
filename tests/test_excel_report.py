@@ -264,3 +264,168 @@ def test_sheet3_ticket_comment_log_and_sheet4_pr_pairs(tmp_path):
          dt.datetime(2026, 1, 6), None, "J-9", None, None],
     ]
     assert ws4.tables["Table4PRTicket"].ref == "A1:J6"
+
+
+from metrics.classify import LABELS
+
+HEADERS_COMMENT = [
+    "Nguồn", "Loại", "Nơi", "Ngày giờ (UTC)", "Nhãn nội dung", "Phase", "Nội dung",
+]
+HEADERS_CROSSTAB = [
+    "Nhãn nội dung", "investigation", "estimation", "design", "implementation",
+    "test", "release", "unknown", "Tổng",
+]
+ALL_HEADERS = {
+    "1 Ticket": HEADERS_TICKET,
+    "2 Ticket theo tháng": HEADERS_ACTIVE,
+    "3 Nhật ký comment": HEADERS_LOG,
+    "4 PR x Ticket": HEADERS_PR,
+    "5 Comment": HEADERS_COMMENT,
+    "6 Phân loại comment": HEADERS_CROSSTAB,
+}
+SHEET_NAMES = list(ALL_HEADERS)
+
+
+def test_sheet5_comments_and_sheet6_crosstab(tmp_path):
+    github = {
+        "prs": [{
+            "source": "github", "repo": "o/r", "number": 1, "title": "J-1 work",
+            "description": "", "branch": "j-1", "author": "alice", "state": "closed",
+            "created": "2026-01-02T00:00:00Z", "merged_at": "2026-01-02T06:00:00Z",
+        }],
+        "pr_comments": [
+            {"source": "github", "repo": "o/r", "pr_number": 1, "kind": "review_comment",
+             "author": "bob", "created": "2026-01-02T02:00:00Z",
+             "body": "must fix in design doc"},
+            {"source": "github", "repo": "o/r", "pr_number": 1, "kind": "review_comment",
+             "author": "bob", "created": "2026-01-02T03:00:00Z", "body": "LGTM"},
+            {"source": "github", "repo": "o/r", "pr_number": 1, "kind": "review_summary",
+             "author": "bob", "created": "2026-01-02T04:00:00Z", "body": ""},
+            {"source": "github", "repo": "o/r", "pr_number": 1, "kind": "review_comment",
+             "author": "bob", "created": "2025-12-31T23:00:00Z", "body": "bug test"},
+        ],
+    }
+    tickets = [
+        {"source": "jira", "key": "J-1", "project": "J", "title": "T1",
+         "status": "Done", "status_category": "done", "type": "Story",
+         "created": "2026-01-01T00:00:00Z", "updated": "2026-01-03T00:00:00Z",
+         "closed": "2026-01-03T00:00:00Z"},
+        {"source": "jira", "key": "J-2", "project": "J", "title": "T2",
+         "status": "Open", "status_category": "open", "type": "Story",
+         "created": "2026-01-01T00:00:00Z", "updated": "2026-01-01T00:00:00Z",
+         "closed": None},
+    ]
+    comments = [
+        ("J-1", "2026-01-04T00:00:00Z", "テストを実行しました"),
+        ("J-1", "2026-01-05T00:00:00Z", "見積を更新しました"),
+        ("J-1", "2026-01-05T01:00:00Z", "ありがとうございます"),
+        ("J-1", "2026-01-07T00:00:00Z", "minor suggestion: design update"),
+        ("J-2", "2026-01-06T00:00:00Z", "ready for release"),
+        ("J-2", "2026-01-06T01:00:00Z", "調査結果を共有します"),
+        ("J-2", "2026-01-06T02:00:00Z", "実装しました"),
+    ]
+    jira = {
+        "tickets": tickets,
+        "ticket_comments": [{
+            "source": "jira", "ticket_key": key, "author": "a",
+            "created": created, "body": body,
+        } for key, created, body in comments],
+    }
+    rep = _report(tmp_path, months={"2026-01": ["J-1", "J-2"]}, github=github, jira=jira)
+    wb = load_workbook(write_excel_report(rep, tmp_path / "reports"))
+    assert wb.sheetnames == SHEET_NAMES
+
+    ws5 = wb["5 Comment"]
+    assert _headers(ws5) == HEADERS_COMMENT
+    assert _rows(ws5) == [
+        ["jira", "ticket_comment", "J-1", dt.datetime(2026, 1, 7),
+         "minor", "design", "minor suggestion: design update"],
+        ["jira", "ticket_comment", "J-2", dt.datetime(2026, 1, 6, 2),
+         "unclassified", "implementation", "実装しました"],
+        ["jira", "ticket_comment", "J-2", dt.datetime(2026, 1, 6, 1),
+         "unclassified", "investigation", "調査結果を共有します"],
+        ["jira", "ticket_comment", "J-2", dt.datetime(2026, 1, 6, 0),
+         "unclassified", "release", "ready for release"],
+        ["jira", "ticket_comment", "J-1", dt.datetime(2026, 1, 5, 1),
+         "praise", "unknown", "ありがとうございます"],
+        ["jira", "ticket_comment", "J-1", dt.datetime(2026, 1, 5, 0),
+         "unclassified", "estimation", "見積を更新しました"],
+        ["jira", "ticket_comment", "J-1", dt.datetime(2026, 1, 4, 0),
+         "unclassified", "test", "テストを実行しました"],
+        ["github", "review_comment", "o/r#1", dt.datetime(2026, 1, 2, 3),
+         "praise", "unknown", "LGTM"],
+        ["github", "review_comment", "o/r#1", dt.datetime(2026, 1, 2, 2),
+         "blocker", "design", "must fix in design doc"],
+    ]
+    first_time = _rows(ws5)[0][3]
+    assert isinstance(first_time, dt.datetime) and first_time.tzinfo is None
+    assert ws5.tables["Table5Comments"].ref == "A1:G10"
+
+    ws6 = wb["6 Phân loại comment"]
+    assert _headers(ws6) == HEADERS_CROSSTAB
+    assert _rows(ws6) == [
+        ["blocker", 0, 0, 1, 0, 0, 0, 0, 1],
+        ["major", 0, 0, 0, 0, 0, 0, 0, 0],
+        ["minor", 0, 0, 1, 0, 0, 0, 0, 1],
+        ["nit", 0, 0, 0, 0, 0, 0, 0, 0],
+        ["question", 0, 0, 0, 0, 0, 0, 0, 0],
+        ["praise", 0, 0, 0, 0, 0, 0, 2, 2],
+        ["unclassified", 1, 1, 0, 1, 1, 1, 0, 5],
+        ["Tổng", 1, 1, 2, 1, 1, 1, 2, 9],
+    ]
+    assert ws6.tables["Table6CommentClass"].ref == "A1:I9"
+
+
+def test_workbook_sheets_empty_report_and_no_people_columns(tmp_path):
+    rep = _report(tmp_path, months={"2026-01": []})
+    wb = load_workbook(write_excel_report(rep, tmp_path / "reports"))
+    assert wb.sheetnames == SHEET_NAMES
+    for name in SHEET_NAMES[:5]:
+        ws = wb[name]
+        assert _headers(ws) == ALL_HEADERS[name]
+        assert ws.max_row == 1
+        assert len(ws.tables) == 0
+    ws6 = wb["6 Phân loại comment"]
+    assert _headers(ws6) == HEADERS_CROSSTAB
+    assert _rows(ws6) == [[label] + [0] * 8 for label in LABELS] + [["Tổng"] + [0] * 8]
+    assert len(ws6.tables) == 0
+    for name in SHEET_NAMES:
+        for header in ALL_HEADERS[name]:
+            low = header.lower()
+            assert not any(word in low for word in ("author", "tác giả", "assignee", "reporter"))
+
+
+def test_untrusted_text_control_chars_and_cell_limits(tmp_path):
+    long_body = "x" * 40000
+    bodies = [
+        "+1 please", "-1 please", "@sum please", "=1+1 check",
+        "<script>alert(1)</script>", "bad\x00char", long_body,
+    ]
+    jira = {
+        "tickets": [{
+            "source": "jira", "key": "J-1", "project": "J", "title": "=cmd()",
+            "status": "Open", "status_category": "open", "type": "Story",
+            "created": "2026-01-01T00:00:00Z", "updated": "2026-01-01T00:00:00Z",
+            "closed": None,
+        }],
+        "ticket_comments": [{
+            "source": "jira", "ticket_key": "J-1", "author": "a",
+            "created": f"2026-01-02T0{i}:00:00Z", "body": body,
+        } for i, body in enumerate(bodies)],
+    }
+    rep = _report(tmp_path, months={"2026-01": ["J-1"]}, jira=jira)
+    wb = load_workbook(write_excel_report(rep, tmp_path / "reports"))
+
+    title_cell = wb["1 Ticket"].cell(row=2, column=4)
+    assert title_cell.value == "=cmd()"
+    assert title_cell.data_type == "s"
+
+    ws5 = wb["5 Comment"]
+    cells = [ws5.cell(row=r, column=7) for r in range(2, ws5.max_row + 1)]
+    by_val = {c.value: c for c in cells}
+    for prefix in ("+1 please", "-1 please", "@sum please", "=1+1 check"):
+        assert by_val[prefix].data_type == "s"
+    assert "<script>alert(1)</script>" in by_val
+    assert "badchar" in by_val
+    assert "x" * 32767 in by_val
+    assert all(c.data_type != "f" for ws in wb.worksheets for row in ws.iter_rows() for c in row)
