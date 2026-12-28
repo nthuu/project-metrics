@@ -449,17 +449,22 @@ def fetch_backlog(keys, since: dt.date, until: dt.date, space: str, api_key: str
 
     log.info("backlog: fetching comments for %d ticket(s)", len(seen))
     for ticket_key in sorted(seen):
-        offset = 0
+        # The comments endpoint has no `offset` param (400); paginate by minId.
+        min_id = None
         while True:
-            batch = request_json(http, f"{base}/issues/{ticket_key}/comments", params={
-                "apiKey": api_key, "count": 100, "offset": offset,
-            })
+            params = {"apiKey": api_key, "count": 100, "order": "asc"}
+            if min_id is not None:
+                params["minId"] = min_id
+            batch = request_json(http, f"{base}/issues/{ticket_key}/comments", params=params)
             for raw in batch or []:
                 if before_end(raw.get("created"), end_excl):
                     comments.append(map_backlog_comment(raw, ticket_key))
             if not batch or len(batch) < 100:
                 break
-            offset += 100
+            ids = [c.get("id") for c in batch if c.get("id") is not None]
+            if not ids:
+                break
+            min_id = max(ids) + 1
 
     return {"tickets": tickets, "ticket_comments": comments}
 

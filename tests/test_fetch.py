@@ -307,6 +307,48 @@ def test_fetch_backlog_connector_end_to_end():
     assert not any("/projects/" in url or url.endswith("/issues") for url in seen_urls)
 
 
+def test_fetch_backlog_comments_paginate_with_min_id():
+    import datetime as dt
+
+    issue = {
+        "issueKey": "EX-1", "summary": "s",
+        "status": {"id": 2, "name": "In Progress"}, "issueType": {"name": "Bug"},
+        "created": "2026-01-02T00:00:00Z", "updated": "2026-01-02T00:00:00Z",
+    }
+    first_page = [
+        {"id": i, "createdUser": {"name": "bob"},
+         "created": "2026-01-02T01:00:00Z", "content": f"c{i}"}
+        for i in range(1, 101)
+    ]
+    second_page = [
+        {"id": 101, "createdUser": {"name": "bob"},
+         "created": "2026-01-03T01:00:00Z", "content": "c101"},
+    ]
+    comment_params = []
+
+    def handler(url, headers, params):
+        if url.endswith("/issues/EX-1"):
+            return _HttpResp(200, issue)
+        if url.endswith("/comments"):
+            comment_params.append(params)
+            # Backlog's comment endpoint rejects unknown params such as offset.
+            if "offset" in params:
+                return _HttpResp(400, {"errors": [{"message": "Invalid parameter."}]})
+            if params.get("minId") is None:
+                return _HttpResp(200, first_page)
+            return _HttpResp(200, second_page if params["minId"] <= 101 else [])
+        return _HttpResp(200, [])
+
+    out = fetch.fetch_backlog({"EX-1"}, dt.date(2026, 1, 1), dt.date(2026, 1, 31),
+                              "space", "secret", http=_Http(handler))
+    assert len(out["ticket_comments"]) == 101
+    assert out["ticket_comments"][-1]["body"] == "c101"
+    assert all("offset" not in p and p.get("order") == "asc" and p["count"] == 100
+               for p in comment_params)
+    assert "minId" not in comment_params[0]
+    assert comment_params[1]["minId"] == 101
+
+
 def test_fetch_jira_connector_end_to_end():
     import datetime as dt
 
