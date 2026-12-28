@@ -4,8 +4,10 @@ from pathlib import Path
 import pandas as pd
 from openpyxl import Workbook
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+from openpyxl.chart import BarChart, LineChart, Reference
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
+from openpyxl.utils.cell import range_boundaries
 from openpyxl.worksheet.table import Table, TableStyleInfo
 
 from metrics.classify import LABELS, PHASES, PHASE_UNKNOWN
@@ -223,6 +225,92 @@ NOTE_MORE_REPEATED = (
 )
 
 
+def _combo_chart(ws, title: str, bar_cols: tuple[int, int], line_col: int,
+                 header_row: int, max_row: int, cats,
+                 bar_axis_title: str | None = None,
+                 line_axis_title: str | None = None,
+                 line_num_fmt: str | None = None) -> BarChart:
+    bar = BarChart()
+    bar.title = title
+    bar.add_data(
+        Reference(ws, min_col=bar_cols[0], max_col=bar_cols[1],
+                  min_row=header_row, max_row=max_row),
+        titles_from_data=True,
+    )
+    bar.set_categories(cats)
+    if bar_axis_title:
+        bar.y_axis.title = bar_axis_title
+    line = LineChart()
+    line.add_data(
+        Reference(ws, min_col=line_col, min_row=header_row, max_row=max_row),
+        titles_from_data=True,
+    )
+    line.y_axis.axId = 200
+    line.y_axis.crosses = "max"
+    if line_axis_title:
+        line.y_axis.title = line_axis_title
+    if line_num_fmt:
+        line.y_axis.numFmt = line_num_fmt
+    bar += line
+    return bar
+
+
+def _add_dashboard_charts(ws) -> None:
+    _, header_row, _, max_row = range_boundaries(ws.tables["Table1Monthly"].ref)
+    cats = Reference(ws, min_col=1, min_row=header_row + 1, max_row=max_row)
+
+    ticket_chart = _combo_chart(
+        ws, "Ticket theo tháng", (2, 3), 4, header_row, max_row, cats,
+        bar_axis_title="Ticket", line_axis_title="% hoàn thành", line_num_fmt="0%",
+    )
+
+    pr_chart = _combo_chart(
+        ws, "PR theo tháng", (6, 7), 9, header_row, max_row, cats,
+        bar_axis_title="PR", line_axis_title="Giờ",
+    )
+
+    time_chart = LineChart()
+    time_chart.title = "Thời gian xử lý trung vị theo tháng"
+    time_chart.add_data(
+        Reference(ws, min_col=11, max_col=12, min_row=header_row, max_row=max_row),
+        titles_from_data=True,
+    )
+    time_chart.set_categories(cats)
+    time_chart.y_axis.title = "Ngày"
+
+    blocker_chart = BarChart()
+    blocker_chart.title = "Comment blocker/major theo tháng"
+    blocker_chart.type = "col"
+    blocker_chart.grouping = "stacked"
+    blocker_chart.overlap = 100
+    blocker_chart.add_data(
+        Reference(ws, min_col=13, max_col=14, min_row=header_row, max_row=max_row),
+        titles_from_data=True,
+    )
+    blocker_chart.set_categories(cats)
+    blocker_chart.y_axis.title = "Comment"
+    if len(blocker_chart.series) >= 2:
+        blocker_chart.series[0].graphicalProperties.solidFill = "C0392B"
+        blocker_chart.series[1].graphicalProperties.solidFill = "E67E22"
+
+    repeated_chart = _combo_chart(
+        ws, "Comment lặp lại theo tháng", (17, 17), 18, header_row, max_row, cats,
+        bar_axis_title="Comment", line_axis_title="Số nhóm",
+    )
+
+    charts = [
+        ("A4", ticket_chart),
+        ("H4", pr_chart),
+        ("A20", time_chart),
+        ("H20", blocker_chart),
+        ("A36", repeated_chart),
+    ]
+    for anchor, chart in charts:
+        chart.width = 14.5
+        chart.height = 8.5
+        ws.add_chart(chart, anchor)
+
+
 def _write_dashboard(wb, report: dict):
     ws = wb.create_sheet(title="1 Tổng quan")
     team = report.get("team") or ""
@@ -278,6 +366,7 @@ def _write_dashboard(wb, report: dict):
         ws.column_dimensions[get_column_letter(idx)].width = 16
     ws.row_dimensions[monthly_header_row].height = 45
     ws.row_dimensions[repeated_header_row].height = 30
+    _add_dashboard_charts(ws)
     return ws
 
 

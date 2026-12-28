@@ -1,4 +1,5 @@
 import datetime as dt
+import zipfile
 
 from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter
@@ -673,3 +674,69 @@ def test_sheet1_dashboard_repeated_body_text_safety(tmp_path):
     cmd_cells = [c for row in ws.iter_rows() for c in row if c.value == "=cmd()"]
     assert cmd_cells and all(c.data_type == "s" for c in cmd_cells)
     assert all(c.data_type != "f" for s in wb.worksheets for row in s.iter_rows() for c in row)
+
+
+def test_sheet1_dashboard_has_five_native_charts(tmp_path):
+    rep = _dashboard_report(tmp_path)
+    path = write_excel_report(rep, tmp_path / "reports")
+    wb = load_workbook(path)
+    ws = wb["1 Tổng quan"]
+    assert len(ws._charts) == 5
+    min_col, min_row, max_col, max_row = range_boundaries(ws.tables["Table1Monthly"].ref)
+    first, last = min_row + 1, max_row
+    with zipfile.ZipFile(path) as z:
+        names = sorted(
+            n for n in z.namelist()
+            if n.startswith("xl/charts/chart") and n.endswith(".xml")
+        )
+        assert len(names) == 5
+        xmls = [z.read(n).decode("utf-8") for n in names]
+
+    def chart_xml(title):
+        hits = [x for x in xmls if f"<a:t>{title}</a:t>" in x]
+        assert len(hits) == 1, title
+        return hits[0]
+
+    sheet = "'1 Tổng quan'"
+
+    def col_range(col):
+        return f"{sheet}!${col}${first}:${col}${last}"
+
+    c1 = chart_xml("Ticket theo tháng")
+    assert "<barChart" in c1 and "<lineChart" in c1 and c1.count("<valAx") >= 2
+    for col in ("A", "B", "C", "D"):
+        assert col_range(col) in c1
+
+    c2 = chart_xml("PR theo tháng")
+    assert "<barChart" in c2 and "<lineChart" in c2 and c2.count("<valAx") >= 2
+    for col in ("A", "F", "G", "I"):
+        assert col_range(col) in c2
+
+    c3 = chart_xml("Thời gian xử lý trung vị theo tháng")
+    assert "<lineChart" in c3 and "<barChart" not in c3
+    for col in ("A", "K", "L"):
+        assert col_range(col) in c3
+
+    c4 = chart_xml("Comment blocker/major theo tháng")
+    assert "<barChart" in c4 and "<lineChart" not in c4
+    assert 'grouping val="stacked"' in c4
+    for col in ("A", "M", "N"):
+        assert col_range(col) in c4
+
+    c5 = chart_xml("Comment lặp lại theo tháng")
+    assert "<barChart" in c5 and "<lineChart" in c5 and c5.count("<valAx") >= 2
+    for col in ("A", "Q", "R"):
+        assert col_range(col) in c5
+
+
+def test_empty_report_dashboard_still_has_five_charts(tmp_path):
+    rep = _report(tmp_path, months={"2026-01": []})
+    path = write_excel_report(rep, tmp_path / "reports")
+    wb = load_workbook(path)
+    assert len(wb["1 Tổng quan"]._charts) == 5
+    with zipfile.ZipFile(path) as z:
+        charts = [
+            n for n in z.namelist()
+            if n.startswith("xl/charts/chart") and n.endswith(".xml")
+        ]
+    assert len(charts) == 5
