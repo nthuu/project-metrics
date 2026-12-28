@@ -162,3 +162,105 @@ def test_sheet2_active_tickets_by_month(tmp_path):
         ["2026-01", "J-4", "Comment active", "Open", None, 1, 0],
     ]
     assert ws.tables["Table2TicketByMonth"].ref == "A1:G7"
+
+
+HEADERS_LOG = ["Ticket key", "Nguồn", "Ngày giờ (UTC)", "Nội dung"]
+HEADERS_PR = [
+    "Nguồn", "Repo", "Số PR", "Tiêu đề", "Trạng thái", "Tạo lúc (UTC)",
+    "Merge lúc (UTC)", "Ticket key", "Ticket tiêu đề", "Ticket status",
+]
+
+
+def test_sheet3_ticket_comment_log_and_sheet4_pr_pairs(tmp_path):
+    github = {
+        "prs": [
+            {"source": "github", "repo": "o/r", "number": 1, "title": "Work J-1 J-2",
+             "description": "", "branch": "work-j-1-j-2", "author": "alice",
+             "state": "closed", "created": "2026-01-02T00:00:00Z",
+             "merged_at": "2026-01-03T00:00:00Z", "closed_at": "2026-01-03T00:00:00Z"},
+            {"source": "github", "repo": "o/r", "number": 2, "title": "Chore",
+             "description": "", "branch": "chore", "author": "alice",
+             "state": "open", "created": "2026-01-05T00:00:00Z", "merged_at": None},
+            {"source": "github", "repo": "o/r", "number": 3, "title": "Late J-2",
+             "description": "", "branch": "late-j-2", "author": "alice",
+             "state": "closed", "created": "2025-12-20T00:00:00Z",
+             "merged_at": "2026-01-04T00:00:00Z", "closed_at": "2026-01-04T00:00:00Z"},
+            {"source": "github", "repo": "o/r", "number": 4, "title": "Ghost J-9",
+             "description": "", "branch": "ghost-j-9", "author": "alice",
+             "state": "open", "created": "2026-01-06T00:00:00Z", "merged_at": None},
+        ],
+        "pr_comments": [],
+    }
+    jira = {
+        "tickets": [
+            {"source": "jira", "key": "J-1", "project": "J", "title": "J-1 title",
+             "status": "Done", "status_category": "done", "type": "Story",
+             "created": "2025-12-20T00:00:00Z", "updated": "2026-01-03T00:00:00Z",
+             "closed": "2026-01-03T00:00:00Z"},
+            {"source": "jira", "key": "J-2", "project": "J", "title": "J-2 title",
+             "status": "Open", "status_category": "open", "type": "Story",
+             "created": "2025-12-20T00:00:00Z", "updated": "2026-01-05T00:00:00Z",
+             "closed": None},
+            {"source": "jira", "key": "J-0", "project": "J", "title": "Dec only",
+             "status": "Open", "status_category": "open", "type": "Story",
+             "created": "2025-12-01T00:00:00Z", "updated": "2025-12-01T00:00:00Z",
+             "closed": None},
+        ],
+        "ticket_comments": [
+            {"source": "jira", "ticket_key": "J-1", "author": "a",
+             "created": "2025-12-28T00:00:00Z", "body": "調査結果を共有します"},
+            {"source": "jira", "ticket_key": "J-1", "author": "a",
+             "created": "2026-01-02T00:00:00Z", "body": "実装しました"},
+            {"source": "jira", "ticket_key": "J-0", "author": "a",
+             "created": "2026-01-04T00:00:00Z", "body": "test"},
+            {"source": "jira", "ticket_key": "J-2", "author": "a",
+             "created": "2026-01-05T00:00:00Z", "body": "LGTM"},
+        ],
+    }
+    backlog = {
+        "tickets": [{
+            "source": "backlog", "key": "B-1", "project": "B", "title": "Backlog item",
+            "status": "Open", "status_category": "open", "type": "Task",
+            "created": "2026-01-03T00:00:00Z", "updated": "2026-01-03T00:00:00Z",
+            "closed": None,
+        }],
+        "ticket_comments": [{
+            "source": "backlog", "ticket_key": "B-1", "author": "a",
+            "created": "2026-01-03T01:00:00Z", "body": "",
+        }],
+    }
+    rep = _report(
+        tmp_path, month="2026-01", prev_months=1,
+        months={"2025-12": ["J-0"], "2026-01": ["J-1", "J-2", "B-1"]},
+        github=github, jira=jira, backlog=backlog,
+    )
+    wb = load_workbook(write_excel_report(rep, tmp_path / "reports"))
+
+    ws3 = wb["3 Nhật ký comment"]
+    assert _headers(ws3) == HEADERS_LOG
+    assert _rows(ws3) == [
+        ["B-1", "backlog", dt.datetime(2026, 1, 3, 1, 0), None],
+        ["J-1", "jira", dt.datetime(2025, 12, 28, 0, 0), "調査結果を共有します"],
+        ["J-1", "jira", dt.datetime(2026, 1, 2, 0, 0), "実装しました"],
+        ["J-2", "jira", dt.datetime(2026, 1, 5, 0, 0), "LGTM"],
+    ]
+    assert ws3.tables["Table3CommentLog"].ref == "A1:D5"
+
+    ws4 = wb["4 PR x Ticket"]
+    assert _headers(ws4) == HEADERS_PR
+    assert _rows(ws4) == [
+        ["github", "o/r", 1, "Work J-1 J-2", "closed",
+         dt.datetime(2026, 1, 2), dt.datetime(2026, 1, 3),
+         "J-1", "J-1 title", "Done"],
+        ["github", "o/r", 1, "Work J-1 J-2", "closed",
+         dt.datetime(2026, 1, 2), dt.datetime(2026, 1, 3),
+         "J-2", "J-2 title", "Open"],
+        ["github", "o/r", 2, "Chore", "open",
+         dt.datetime(2026, 1, 5), None, None, None, None],
+        ["github", "o/r", 3, "Late J-2", "closed",
+         dt.datetime(2025, 12, 20), dt.datetime(2026, 1, 4),
+         "J-2", "J-2 title", "Open"],
+        ["github", "o/r", 4, "Ghost J-9", "open",
+         dt.datetime(2026, 1, 6), None, "J-9", None, None],
+    ]
+    assert ws4.tables["Table4PRTicket"].ref == "A1:J6"

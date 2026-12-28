@@ -21,6 +21,11 @@ HEADERS_ACTIVE = [
     "Tháng", "Key", "Tiêu đề", "Status", "Đóng lúc (UTC)",
     "Số comment trong tháng", "Số PR trong tháng",
 ]
+HEADERS_LOG = ["Ticket key", "Nguồn", "Ngày giờ (UTC)", "Nội dung"]
+HEADERS_PR = [
+    "Nguồn", "Repo", "Số PR", "Tiêu đề", "Trạng thái", "Tạo lúc (UTC)",
+    "Merge lúc (UTC)", "Ticket key", "Ticket tiêu đề", "Ticket status",
+]
 
 HEADER_FONT = Font(bold=True)
 HEADER_FILL = PatternFill("solid", fgColor="DDEBF7")
@@ -213,6 +218,56 @@ def _active_rows(report: dict) -> list[list]:
     return rows
 
 
+def _comment_log_rows(report: dict) -> list[list]:
+    frames = report.get("frames") or {}
+    comments = frames.get("ticket_comments")
+    if comments is None or comments.empty:
+        return []
+    month_keys = set(report.get("month_keys") or set())
+    df = comments[comments["ticket_key"].isin(month_keys)].sort_values(
+        ["ticket_key", "created"], kind="stable",
+    )
+    return [
+        [r["ticket_key"], r["source"], r["created"], r["body"]]
+        for _, r in df.iterrows()
+    ]
+
+
+def _pr_ticket_rows(report: dict) -> list[list]:
+    frames = report.get("frames") or {}
+    prs = frames.get("prs")
+    if prs is None or prs.empty:
+        return []
+    start, end = _month_bounds(report["month"])
+    created = prs["created"]
+    merged = prs["merged_at"]
+    active = ((created >= start) & (created < end)) | ((merged >= start) & (merged < end))
+
+    tickets = frames.get("tickets")
+    lookup = {}
+    if tickets is not None and not tickets.empty:
+        for _, t in tickets.iterrows():
+            lookup[t["key"]] = (t.get("title"), t.get("status"))
+
+    rows = []
+    for _, pr in prs[active].iterrows():
+        raw_keys = pr.get("ticket_keys")
+        keys = sorted({k for k in raw_keys if k}) if isinstance(raw_keys, (list, tuple, set)) else []
+        entries = [(key, *lookup.get(key, (None, None))) for key in keys] or [(None, None, None)]
+        number = pr.get("number")
+        number = int(number) if pd.notna(number) else None
+        for key, t_title, t_status in entries:
+            rows.append([
+                pr.get("source"), pr.get("repo"), number, pr.get("title"),
+                pr.get("state"), pr.get("created"), pr.get("merged_at"),
+                key, t_title, t_status,
+            ])
+    rows.sort(key=lambda r: (
+        str(r[0] or ""), str(r[1] or ""), r[2] if r[2] is not None else 0, str(r[7] or ""),
+    ))
+    return rows
+
+
 def write_excel_report(report: dict, out_dir="reports", filename: str | None = None) -> Path:
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -224,6 +279,12 @@ def write_excel_report(report: dict, out_dir="reports", filename: str | None = N
     _write_sheet(wb, "1 Ticket", "Table1Ticket", HEADERS_TICKET, _table_tickets(report))
     _write_sheet(
         wb, "2 Ticket theo tháng", "Table2TicketByMonth", HEADERS_ACTIVE, _active_rows(report),
+    )
+    _write_sheet(
+        wb, "3 Nhật ký comment", "Table3CommentLog", HEADERS_LOG, _comment_log_rows(report),
+    )
+    _write_sheet(
+        wb, "4 PR x Ticket", "Table4PRTicket", HEADERS_PR, _pr_ticket_rows(report),
     )
     wb.save(path)
     return path
