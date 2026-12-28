@@ -1,6 +1,8 @@
 import datetime as dt
 
 from openpyxl import load_workbook
+from openpyxl.utils import get_column_letter
+from openpyxl.utils.cell import range_boundaries
 
 from metrics.excel_report import write_excel_report
 from tests.test_report import _report
@@ -10,6 +12,19 @@ HEADERS_TICKET = [
     "Tạo lúc (UTC)", "Cập nhật lúc (UTC)", "Đóng lúc (UTC)", "Lead time (ngày)",
     "Độ khó", "Điểm độ khó", "Số comment", "Comment blocker/major", "Số PR liên kết",
 ]
+HEADERS_MONTHLY = [
+    "Tháng", "Ticket trong danh sách", "Ticket đóng", "Tỷ lệ hoàn thành",
+    "Ticket đóng / người", "PR mở", "PR merge", "PR merge / người",
+    "Merge PR trung vị (giờ)", "Review đầu tiên trung vị (giờ)",
+    "Lead time ticket trung vị (ngày)", "Ticket đến PR merge trung vị (ngày)",
+    "Comment blocker", "Comment major", "Tỷ lệ blocker/major", "Tổng comment",
+    "Comment lặp lại", "Số nhóm lặp lại",
+]
+HEADERS_REPEATED_BASE = ["Nội dung", "Nhãn nội dung", "Tổng", "Trên PR", "Trên ticket"]
+SHEET_NAMES = [
+    "1 Tổng quan", "2 Ticket", "3 Ticket theo tháng", "4 PR x Ticket",
+    "5 Comment", "6 Phân loại comment",
+]
 
 
 def _headers(ws):
@@ -18,6 +33,21 @@ def _headers(ws):
 
 def _rows(ws):
     return [[c.value for c in row] for row in ws.iter_rows(min_row=2)]
+
+
+def _table_contents(ws, table_name):
+    min_col, min_row, max_col, max_row = range_boundaries(ws.tables[table_name].ref)
+    headers = [ws.cell(min_row, c).value for c in range(min_col, max_col + 1)]
+    rows = [[ws.cell(r, c).value for c in range(min_col, max_col + 1)]
+            for r in range(min_row + 1, max_row + 1)]
+    return headers, rows
+
+
+def _find_row(ws, values):
+    for idx, row in enumerate(ws.iter_rows(values_only=True), start=1):
+        if list(row[:len(values)]) == list(values):
+            return idx
+    return None
 
 
 def _sheet1_report(tmp_path, title="Fix login"):
@@ -67,8 +97,8 @@ def test_write_excel_report_sheet1_tickets(tmp_path):
     assert path == tmp_path / "reports" / "t-2026-01.xlsx"
 
     wb = load_workbook(path)
-    assert "1 Ticket" in wb.sheetnames
-    ws = wb["1 Ticket"]
+    assert wb.sheetnames == SHEET_NAMES
+    ws = wb["2 Ticket"]
     assert _headers(ws) == HEADERS_TICKET
     assert _rows(ws) == [
         ["J-1", "jira", "Story", "Fix login", "Done", "High", 3,
@@ -78,8 +108,8 @@ def test_write_excel_report_sheet1_tickets(tmp_path):
          dt.datetime(2025, 12, 20, 0, 0), dt.datetime(2025, 12, 20, 0, 0),
          None, None, "low", 0.5, 1, 1, 0],
     ]
-    assert "Table1Ticket" in ws.tables
-    assert ws.tables["Table1Ticket"].ref == "A1:P3"
+    assert "Table2Ticket" in ws.tables
+    assert ws.tables["Table2Ticket"].ref == "A1:P3"
     assert ws.freeze_panes == "A2"
 
 
@@ -88,7 +118,7 @@ def test_write_excel_report_path_and_empty_sheet(tmp_path):
     path = write_excel_report(rep, tmp_path / "nested" / "out", filename="custom.xlsx")
     assert path == tmp_path / "nested" / "out" / "custom.xlsx"
     wb = load_workbook(path)
-    ws = wb["1 Ticket"]
+    ws = wb["2 Ticket"]
     assert _headers(ws) == HEADERS_TICKET
     assert ws.max_row == 1
     assert len(ws.tables) == 0
@@ -98,7 +128,7 @@ def test_write_excel_report_path_and_empty_sheet(tmp_path):
 def test_sheet1_formula_like_title_is_text(tmp_path):
     rep = _sheet1_report(tmp_path, title="=cmd()")
     wb = load_workbook(write_excel_report(rep, tmp_path / "reports"))
-    ws = wb["1 Ticket"]
+    ws = wb["2 Ticket"]
     cell = ws.cell(row=2, column=4)
     assert cell.value == "=cmd()"
     assert cell.data_type == "s"
@@ -151,7 +181,7 @@ def test_sheet2_active_tickets_by_month(tmp_path):
         github=github, jira=jira,
     )
     wb = load_workbook(write_excel_report(rep, tmp_path / "reports"))
-    ws = wb["2 Ticket theo tháng"]
+    ws = wb["3 Ticket theo tháng"]
     assert _headers(ws) == HEADERS_ACTIVE
     assert _rows(ws) == [
         ["2025-12", "J-1", "Carry over", "Done", dt.datetime(2026, 1, 3), 1, 0],
@@ -161,17 +191,16 @@ def test_sheet2_active_tickets_by_month(tmp_path):
         ["2026-01", "J-3", "Jan new", "Open", None, 1, 0],
         ["2026-01", "J-4", "Comment active", "Open", None, 1, 0],
     ]
-    assert ws.tables["Table2TicketByMonth"].ref == "A1:G7"
+    assert ws.tables["Table3TicketByMonth"].ref == "A1:G7"
 
 
-HEADERS_LOG = ["Ticket key", "Nguồn", "Ngày giờ (UTC)", "Nội dung"]
 HEADERS_PR = [
     "Nguồn", "Repo", "Số PR", "Tiêu đề", "Trạng thái", "Tạo lúc (UTC)",
     "Merge lúc (UTC)", "Ticket key", "Ticket tiêu đề", "Ticket status",
 ]
 
 
-def test_sheet3_ticket_comment_log_and_sheet4_pr_pairs(tmp_path):
+def test_sheet4_pr_ticket_pairs(tmp_path):
     github = {
         "prs": [
             {"source": "github", "repo": "o/r", "number": 1, "title": "Work J-1 J-2",
@@ -236,16 +265,6 @@ def test_sheet3_ticket_comment_log_and_sheet4_pr_pairs(tmp_path):
     )
     wb = load_workbook(write_excel_report(rep, tmp_path / "reports"))
 
-    ws3 = wb["3 Nhật ký comment"]
-    assert _headers(ws3) == HEADERS_LOG
-    assert _rows(ws3) == [
-        ["B-1", "backlog", dt.datetime(2026, 1, 3, 1, 0), None],
-        ["J-1", "jira", dt.datetime(2025, 12, 28, 0, 0), "調査結果を共有します"],
-        ["J-1", "jira", dt.datetime(2026, 1, 2, 0, 0), "実装しました"],
-        ["J-2", "jira", dt.datetime(2026, 1, 5, 0, 0), "LGTM"],
-    ]
-    assert ws3.tables["Table3CommentLog"].ref == "A1:D5"
-
     ws4 = wb["4 PR x Ticket"]
     assert _headers(ws4) == HEADERS_PR
     assert _rows(ws4) == [
@@ -276,14 +295,12 @@ HEADERS_CROSSTAB = [
     "test", "release", "unknown", "Tổng",
 ]
 ALL_HEADERS = {
-    "1 Ticket": HEADERS_TICKET,
-    "2 Ticket theo tháng": HEADERS_ACTIVE,
-    "3 Nhật ký comment": HEADERS_LOG,
+    "2 Ticket": HEADERS_TICKET,
+    "3 Ticket theo tháng": HEADERS_ACTIVE,
     "4 PR x Ticket": HEADERS_PR,
     "5 Comment": HEADERS_COMMENT,
     "6 Phân loại comment": HEADERS_CROSSTAB,
 }
-SHEET_NAMES = list(ALL_HEADERS)
 
 
 def test_sheet5_comments_and_sheet6_crosstab(tmp_path):
@@ -380,7 +397,7 @@ def test_workbook_sheets_empty_report_and_no_people_columns(tmp_path):
     rep = _report(tmp_path, months={"2026-01": []})
     wb = load_workbook(write_excel_report(rep, tmp_path / "reports"))
     assert wb.sheetnames == SHEET_NAMES
-    for name in SHEET_NAMES[:5]:
+    for name in ("2 Ticket", "3 Ticket theo tháng", "4 PR x Ticket", "5 Comment"):
         ws = wb[name]
         assert _headers(ws) == ALL_HEADERS[name]
         assert ws.max_row == 1
@@ -389,8 +406,28 @@ def test_workbook_sheets_empty_report_and_no_people_columns(tmp_path):
     assert _headers(ws6) == HEADERS_CROSSTAB
     assert _rows(ws6) == [[label] + [0] * 8 for label in LABELS] + [["Tổng"] + [0] * 8]
     assert len(ws6.tables) == 0
-    for name in SHEET_NAMES:
-        for header in ALL_HEADERS[name]:
+
+    ws1 = wb["1 Tổng quan"]
+    assert ws1["A1"].value == "Tổng quan team t — Tháng 2026-01"
+    assert ws1["A2"].value == "Cửa sổ xu hướng: 2025-08 – 2026-01 (6 tháng)"
+    monthly_headers, monthly_rows = _table_contents(ws1, "Table1Monthly")
+    assert monthly_headers == HEADERS_MONTHLY
+    assert len(monthly_rows) == 6
+    assert [r[0] for r in monthly_rows] == [
+        "2025-08", "2025-09", "2025-10", "2025-11", "2025-12", "2026-01",
+    ]
+    assert all(r[1] == 0 and r[2] == 0 and r[16] == 0 and r[17] == 0 for r in monthly_rows)
+    trend_months = [r[0] for r in monthly_rows]
+    repeated_headers = HEADERS_REPEATED_BASE + trend_months
+    assert "Table1Repeated" not in ws1.tables
+    hdr_row = _find_row(ws1, repeated_headers)
+    assert hdr_row is not None
+    assert ws1.auto_filter.ref == (
+        f"A{hdr_row}:{get_column_letter(len(repeated_headers))}{hdr_row}"
+    )
+    all_header_lists = [HEADERS_MONTHLY, repeated_headers, *ALL_HEADERS.values()]
+    for headers in all_header_lists:
+        for header in headers:
             low = header.lower()
             assert not any(word in low for word in ("author", "tác giả", "assignee", "reporter"))
 
@@ -416,7 +453,7 @@ def test_untrusted_text_control_chars_and_cell_limits(tmp_path):
     rep = _report(tmp_path, months={"2026-01": ["J-1"]}, jira=jira)
     wb = load_workbook(write_excel_report(rep, tmp_path / "reports"))
 
-    title_cell = wb["1 Ticket"].cell(row=2, column=4)
+    title_cell = wb["2 Ticket"].cell(row=2, column=4)
     assert title_cell.value == "=cmd()"
     assert title_cell.data_type == "s"
 
@@ -487,11 +524,152 @@ def test_excel_range_report_covers_period(tmp_path):
 
     wb = load_workbook(path)
     assert wb.sheetnames == SHEET_NAMES
-    assert [r[0] for r in _rows(wb["1 Ticket"])] == ["J-1", "J-2"]
-    assert [r[:2] for r in _rows(wb["2 Ticket theo tháng"])] == [
+    assert [r[0] for r in _rows(wb["2 Ticket"])] == ["J-1", "J-2"]
+    assert [r[:2] for r in _rows(wb["3 Ticket theo tháng"])] == [
         ["2026-01", "J-1"], ["2026-02", "J-2"],
     ]
-    assert [r[0] for r in _rows(wb["3 Nhật ký comment"])] == ["J-1", "J-2"]
     assert [r[7] for r in _rows(wb["4 PR x Ticket"])] == ["J-1", "J-2"]
     assert len(_rows(wb["5 Comment"])) == 4
     assert _rows(wb["6 Phân loại comment"])[-1][-1] == 4
+    ws1 = wb["1 Tổng quan"]
+    _, monthly_rows = _table_contents(ws1, "Table1Monthly")
+    assert [r[0] for r in monthly_rows] == ["2026-01", "2026-02"]
+    rep_headers = HEADERS_REPEATED_BASE + ["2026-01", "2026-02"]
+    assert "Table1Repeated" not in ws1.tables
+    assert _find_row(ws1, rep_headers) is not None
+
+
+def _dashboard_report(tmp_path):
+    github = {
+        "prs": [
+            {"source": "github", "repo": "o/r", "number": 1, "title": "J-1 fix",
+             "branch": "j-1", "author": "alice", "state": "closed",
+             "created": "2026-01-02T00:00:00Z", "merged_at": "2026-01-02T12:00:00Z",
+             "closed_at": "2026-01-02T12:00:00Z"},
+            {"source": "github", "repo": "o/r", "number": 2, "title": "J-2 fix",
+             "branch": "j-2", "author": "alice", "state": "closed",
+             "created": "2026-02-02T00:00:00Z", "merged_at": "2026-02-03T00:00:00Z",
+             "closed_at": "2026-02-03T00:00:00Z"},
+        ],
+        "pr_comments": [
+            {"source": "github", "repo": "o/r", "pr_number": 1, "kind": "review_comment",
+             "author": "bob", "created": "2026-01-02T02:00:00Z", "body": "must fix"},
+            {"source": "github", "repo": "o/r", "pr_number": 1, "kind": "review_comment",
+             "author": "bob", "created": "2026-01-03T02:00:00Z", "body": "LGTM"},
+            {"source": "github", "repo": "o/r", "pr_number": 1, "kind": "review_comment",
+             "author": "bob", "created": "2026-01-04T02:00:00Z", "body": "LGTM"},
+            {"source": "github", "repo": "o/r", "pr_number": 2, "kind": "review_comment",
+             "author": "bob", "created": "2026-02-02T02:00:00Z", "body": "must fix"},
+            {"source": "github", "repo": "o/r", "pr_number": 2, "kind": "review_comment",
+             "author": "bob", "created": "2026-02-02T03:00:00Z", "body": "minor: rename"},
+        ],
+    }
+    jira = {
+        "tickets": [
+            {"source": "jira", "key": "J-1", "project": "J", "title": "Fix login",
+             "status": "Done", "status_category": "done", "type": "Story",
+             "created": "2026-01-01T00:00:00Z", "updated": "2026-01-05T00:00:00Z",
+             "closed": "2026-01-05T00:00:00Z"},
+            {"source": "jira", "key": "J-2", "project": "J", "title": "Fix logout",
+             "status": "Open", "status_category": "open", "type": "Story",
+             "created": "2026-02-01T00:00:00Z", "updated": "2026-02-01T00:00:00Z",
+             "closed": None},
+        ],
+        "ticket_comments": [
+            {"source": "jira", "ticket_key": "J-1", "author": "a",
+             "created": "2026-01-02T01:00:00Z", "body": "見積を更新しました"},
+            {"source": "jira", "ticket_key": "J-2", "author": "a",
+             "created": "2026-02-02T01:00:00Z", "body": "実装しました"},
+        ],
+    }
+    return _report(
+        tmp_path, month="2026-01", to_month="2026-02",
+        months={"2026-01": ["J-1"], "2026-02": ["J-2"]},
+        github=github, jira=jira,
+    )
+
+
+def test_sheet1_dashboard_monthly_summary_and_repeated_tables(tmp_path):
+    rep = _dashboard_report(tmp_path)
+    wb = load_workbook(write_excel_report(rep, tmp_path / "reports"))
+    ws = wb["1 Tổng quan"]
+    assert ws["A1"].value == "Tổng quan team t — Kỳ 2026-01 – 2026-02"
+    assert ws["A2"].value in (None, "")
+    headers, rows = _table_contents(ws, "Table1Monthly")
+    assert headers == HEADERS_MONTHLY
+    assert rows == [
+        ["2026-01", 1, 1, 1.0, 1.0, 1, 1, 1.0, 12.0, 2.0, 4.0, 1.5, 1, 0, 0.25, 4, 3, 2],
+        ["2026-02", 1, 0, 0.0, 0.0, 1, 1, 1.0, 24.0, 2.0, None, 2.0, 1, 0, 0.3333, 3, 1, 1],
+    ]
+    min_col, min_row, _, _ = range_boundaries(ws.tables["Table1Monthly"].ref)
+    assert ws.cell(min_row + 1, min_col + 3).number_format == "0.0%"
+    assert ws.cell(min_row + 1, min_col + 14).number_format == "0.0%"
+    rep_headers, rep_rows = _table_contents(ws, "Table1Repeated")
+    assert rep_headers == HEADERS_REPEATED_BASE + ["2026-01", "2026-02"]
+    assert rep_rows == [
+        ["LGTM", "praise", 2, 2, 0, 2, 0],
+        ["must fix", "blocker", 2, 2, 0, 1, 1],
+    ]
+
+
+def test_sheet1_dashboard_top10_note_when_more_groups(tmp_path):
+    bodies = []
+    for i in range(11):
+        bodies.extend([f"issue {i:02d}", f"issue {i:02d}"])
+    jira = {
+        "tickets": [{"source": "jira", "key": "J-1", "project": "J", "type": "Story",
+                     "title": "T", "status": "Open", "status_category": "open",
+                     "created": "2026-01-01T00:00:00Z",
+                     "updated": "2026-01-01T00:00:00Z", "closed": None}],
+        "ticket_comments": [
+            {"source": "jira", "ticket_key": "J-1", "author": "a",
+             "created": f"2026-01-02T00:{i:02d}:00Z", "body": body}
+            for i, body in enumerate(bodies)
+        ],
+    }
+    rep = _report(tmp_path, months={"2026-01": ["J-1"]}, jira=jira)
+    wb = load_workbook(write_excel_report(rep, tmp_path / "reports"))
+    ws = wb["1 Tổng quan"]
+    rep_headers, rep_rows = _table_contents(ws, "Table1Repeated")
+    assert rep_headers == HEADERS_REPEATED_BASE + [
+        "2025-08", "2025-09", "2025-10", "2025-11", "2025-12", "2026-01",
+    ]
+    assert len(rep_rows) == 10
+    assert [r[0] for r in rep_rows] == [f"issue {i:02d}" for i in range(10)]
+    note = ("Chỉ hiển thị 10 nhóm lặp lại nhiều nhất; tổng số nhóm lặp lại trong "
+            "từng tháng xem cột 'Số nhóm lặp lại'.")
+    assert note in [c.value for row in ws.iter_rows() for c in row]
+    _, rows = _table_contents(ws, "Table1Monthly")
+    last = rows[-1]
+    assert last[0] == "2026-01" and last[16] == 22 and last[17] == 11
+
+
+def test_sheet1_dashboard_repeated_body_text_safety(tmp_path):
+    long_body = "x" * 40000
+    bodies = ["=cmd()", "<script>alert(1)</script>", "bad\x00char", long_body]
+    comments = []
+    for i, body in enumerate(bodies):
+        for j in range(2):
+            comments.append({
+                "source": "jira", "ticket_key": "J-1", "author": "a",
+                "created": f"2026-01-02T0{i}:0{j}:00Z", "body": body,
+            })
+    jira = {
+        "tickets": [{"source": "jira", "key": "J-1", "project": "J", "type": "Story",
+                     "title": "T", "status": "Open", "status_category": "open",
+                     "created": "2026-01-01T00:00:00Z",
+                     "updated": "2026-01-01T00:00:00Z", "closed": None}],
+        "ticket_comments": comments,
+    }
+    rep = _report(tmp_path, months={"2026-01": ["J-1"]}, jira=jira)
+    wb = load_workbook(write_excel_report(rep, tmp_path / "reports"))
+    ws = wb["1 Tổng quan"]
+    _, rows = _table_contents(ws, "Table1Repeated")
+    by_val = {r[0]: r for r in rows}
+    assert by_val["=cmd()"][1] == "unclassified"
+    assert "<script>alert(1)</script>" in by_val
+    assert "badchar" in by_val
+    assert "x" * 32767 in by_val
+    cmd_cells = [c for row in ws.iter_rows() for c in row if c.value == "=cmd()"]
+    assert cmd_cells and all(c.data_type == "s" for c in cmd_cells)
+    assert all(c.data_type != "f" for s in wb.worksheets for row in s.iter_rows() for c in row)

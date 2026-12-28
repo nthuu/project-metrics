@@ -18,11 +18,19 @@ HEADERS_TICKET = [
     "Tạo lúc (UTC)", "Cập nhật lúc (UTC)", "Đóng lúc (UTC)", "Lead time (ngày)",
     "Độ khó", "Điểm độ khó", "Số comment", "Comment blocker/major", "Số PR liên kết",
 ]
+HEADERS_MONTHLY = [
+    "Tháng", "Ticket trong danh sách", "Ticket đóng", "Tỷ lệ hoàn thành",
+    "Ticket đóng / người", "PR mở", "PR merge", "PR merge / người",
+    "Merge PR trung vị (giờ)", "Review đầu tiên trung vị (giờ)",
+    "Lead time ticket trung vị (ngày)", "Ticket đến PR merge trung vị (ngày)",
+    "Comment blocker", "Comment major", "Tỷ lệ blocker/major", "Tổng comment",
+    "Comment lặp lại", "Số nhóm lặp lại",
+]
+HEADERS_REPEATED_BASE = ["Nội dung", "Nhãn nội dung", "Tổng", "Trên PR", "Trên ticket"]
 HEADERS_ACTIVE = [
     "Tháng", "Key", "Tiêu đề", "Status", "Đóng lúc (UTC)",
     "Số comment trong tháng", "Số PR trong tháng",
 ]
-HEADERS_LOG = ["Ticket key", "Nguồn", "Ngày giờ (UTC)", "Nội dung"]
 HEADERS_PR = [
     "Nguồn", "Repo", "Số PR", "Tiêu đề", "Trạng thái", "Tạo lúc (UTC)",
     "Merge lúc (UTC)", "Ticket key", "Ticket tiêu đề", "Ticket status",
@@ -83,43 +91,193 @@ def _width_cap(header: str) -> int:
     return 40
 
 
-def _write_sheet(wb, title: str, table_name: str, headers: list[str], rows: list[list],
-                 make_table: bool = True):
-    ws = wb.create_sheet(title=title)
+def _set_text_cell(cell, value) -> None:
+    cleaned = _clean_value(value)
+    if cleaned is not None:
+        cell.value = cleaned
+        if isinstance(cleaned, str) and cleaned[:1] in CSV_FORMULA_PREFIXES:
+            cell.data_type = "s"
+
+
+def _write_table(ws, headers: list[str], rows: list[list], header_row: int,
+                 start_col: int = 1, table_name: str | None = None,
+                 make_table: bool = True, number_formats: dict[int, str] | None = None,
+                 apply_widths: bool = True, header_wrap: bool = False) -> int:
+    """Write a header + rows at (header_row, start_col); return next free row."""
     widths = [max(10, len(str(h)) + 2) for h in headers]
-    for col, header in enumerate(headers, start=1):
-        cell = ws.cell(row=1, column=col, value=header)
+    for offset, header in enumerate(headers):
+        cell = ws.cell(row=header_row, column=start_col + offset, value=header)
         cell.font = HEADER_FONT
         cell.fill = HEADER_FILL
+        if header_wrap:
+            cell.alignment = Alignment(wrap_text=True, vertical="top")
 
-    for r_idx, row in enumerate(rows, start=2):
-        for c_idx, raw in enumerate(row, start=1):
+    for r_idx, row in enumerate(rows, start=header_row + 1):
+        for c_off, raw in enumerate(row):
             value = _clean_value(raw)
-            cell = ws.cell(row=r_idx, column=c_idx)
+            cell = ws.cell(row=r_idx, column=start_col + c_off)
             if value is not None:
                 cell.value = value
                 if isinstance(value, str) and value[:1] in CSV_FORMULA_PREFIXES:
                     cell.data_type = "s"
                 if isinstance(value, dt.datetime):
                     cell.number_format = "yyyy-mm-dd hh:mm"
-                cap = _width_cap(headers[c_idx - 1])
-                widths[c_idx - 1] = max(widths[c_idx - 1], min(len(str(value)) + 2, cap))
+                elif number_formats and c_off in number_formats:
+                    cell.number_format = number_formats[c_off]
+                cap = _width_cap(headers[c_off])
+                widths[c_off] = max(widths[c_off], min(len(str(value)) + 2, cap))
+            elif number_formats and c_off in number_formats:
+                cell.number_format = number_formats[c_off]
             cell.alignment = WRAP_TOP
 
-    for idx, width in enumerate(widths, start=1):
-        ws.column_dimensions[get_column_letter(idx)].width = width
-    ws.freeze_panes = "A2"
+    if apply_widths:
+        for offset, width in enumerate(widths):
+            ws.column_dimensions[get_column_letter(start_col + offset)].width = width
 
-    last_col = get_column_letter(len(headers))
-    if rows and make_table:
-        table = Table(displayName=table_name, ref=f"A1:{last_col}{len(rows) + 1}")
+    first_col = get_column_letter(start_col)
+    last_col = get_column_letter(start_col + len(headers) - 1)
+    last_row = header_row + len(rows)
+    if rows and make_table and table_name:
+        table = Table(displayName=table_name, ref=f"{first_col}{header_row}:{last_col}{last_row}")
         table.tableStyleInfo = TableStyleInfo(
             name="TableStyleMedium9", showFirstColumn=False, showLastColumn=False,
             showRowStripes=True, showColumnStripes=False,
         )
         ws.add_table(table)
     else:
-        ws.auto_filter.ref = f"A1:{last_col}{len(rows) + 1}"
+        ws.auto_filter.ref = f"{first_col}{header_row}:{last_col}{last_row}"
+    return last_row + 1
+
+
+def _write_sheet(wb, title: str, table_name: str, headers: list[str], rows: list[list],
+                 make_table: bool = True):
+    ws = wb.create_sheet(title=title)
+    _write_table(ws, headers, rows, header_row=1, table_name=table_name,
+                 make_table=make_table)
+    ws.freeze_panes = "A2"
+    return ws
+
+
+def _monthly_rows(report: dict) -> list[list]:
+    repeated = (report.get("repeated_by_month") or {}).get("by_month") or {}
+    rows = []
+    for t in report.get("trend") or []:
+        ym = t.get("month")
+        pr = t.get("pr") or {}
+        com = t.get("comments") or {}
+        tic = t.get("tickets") or {}
+        counts = com.get("counts") or {}
+        rep = repeated.get(ym) or {}
+        rows.append([
+            ym,
+            tic.get("in_list"),
+            tic.get("closed_in_month"),
+            tic.get("completion_rate"),
+            tic.get("closed_per_member"),
+            pr.get("opened"),
+            pr.get("merged"),
+            pr.get("merged_per_member"),
+            pr.get("median_merge_hours"),
+            pr.get("median_first_review_hours"),
+            tic.get("median_lead_days"),
+            tic.get("median_ticket_to_merge_days"),
+            counts.get("blocker", 0),
+            counts.get("major", 0),
+            com.get("blocker_major_ratio"),
+            com.get("total"),
+            rep.get("comment_count", 0),
+            rep.get("group_count", 0),
+        ])
+    return rows
+
+
+def _repeated_months(report: dict) -> list[str]:
+    repeated = report.get("repeated_by_month") or {}
+    months = repeated.get("months")
+    if months is None:
+        months = [t["month"] for t in report.get("trend") or []]
+    return list(months)
+
+
+def _repeated_headers(report: dict) -> list[str]:
+    return [*HEADERS_REPEATED_BASE, *_repeated_months(report)]
+
+
+def _repeated_rows(report: dict) -> list[list]:
+    repeated = report.get("repeated_by_month") or {}
+    months = _repeated_months(report)
+    rows = []
+    for item in repeated.get("items") or []:
+        by = item.get("by_month") or {}
+        rows.append([
+            item.get("body"), item.get("label"), item.get("count"),
+            item.get("pr_count"), item.get("ticket_count"),
+            *[by.get(ym, 0) for ym in months],
+        ])
+    return rows
+
+
+NOTE_MORE_REPEATED = (
+    "Chỉ hiển thị 10 nhóm lặp lại nhiều nhất; tổng số nhóm lặp lại trong "
+    "từng tháng xem cột 'Số nhóm lặp lại'."
+)
+
+
+def _write_dashboard(wb, report: dict):
+    ws = wb.create_sheet(title="1 Tổng quan")
+    team = report.get("team") or ""
+    from_month = report.get("from_month") or report.get("month") or ""
+    to_month = report.get("to_month") or from_month
+    period = f"Tháng {from_month}" if from_month == to_month else f"Kỳ {from_month} – {to_month}"
+    title_cell = ws.cell(row=1, column=1)
+    _set_text_cell(title_cell, f"Tổng quan team {team} — {period}")
+    title_cell.font = Font(bold=True, size=14)
+
+    trend_months = [t["month"] for t in report.get("trend") or []]
+    if from_month == to_month and len(trend_months) > 1:
+        note_cell = ws.cell(row=2, column=1)
+        _set_text_cell(
+            note_cell,
+            f"Cửa sổ xu hướng: {trend_months[0]} – {trend_months[-1]} "
+            f"({len(trend_months)} tháng)",
+        )
+        note_cell.font = Font(italic=True, color="808080")
+
+    monthly_heading_row = 54
+    monthly_heading = ws.cell(row=monthly_heading_row, column=1)
+    _set_text_cell(monthly_heading, "Bảng số liệu theo tháng")
+    monthly_heading.font = Font(bold=True, size=12)
+
+    monthly_header_row = monthly_heading_row + 1
+    next_row = _write_table(
+        ws, HEADERS_MONTHLY, _monthly_rows(report), header_row=monthly_header_row,
+        table_name="Table1Monthly", number_formats={3: "0.0%", 14: "0.0%"},
+        apply_widths=False, header_wrap=True,
+    )
+
+    repeated_heading_row = next_row + 1
+    repeated_heading = ws.cell(row=repeated_heading_row, column=1)
+    _set_text_cell(repeated_heading, "Top 10 comment lặp lại theo tháng")
+    repeated_heading.font = Font(bold=True, size=12)
+
+    repeated_header_row = repeated_heading_row + 1
+    repeated_headers = _repeated_headers(report)
+    repeated_rows = _repeated_rows(report)
+    next_row = _write_table(
+        ws, repeated_headers, repeated_rows, header_row=repeated_header_row,
+        table_name="Table1Repeated", apply_widths=False, header_wrap=True,
+    )
+    group_count = (report.get("repeated_by_month") or {}).get("group_count", 0)
+    if group_count > 10:
+        note_cell = ws.cell(row=next_row, column=1)
+        _set_text_cell(note_cell, NOTE_MORE_REPEATED)
+        note_cell.font = Font(italic=True, color="808080")
+
+    max_cols = max(len(HEADERS_MONTHLY), len(repeated_headers))
+    for idx in range(1, max_cols + 1):
+        ws.column_dimensions[get_column_letter(idx)].width = 16
+    ws.row_dimensions[monthly_header_row].height = 45
+    ws.row_dimensions[repeated_header_row].height = 30
     return ws
 
 
@@ -230,21 +388,6 @@ def _active_rows(report: dict) -> list[list]:
                 int(comment_counts.get(key, 0)), len(pr_sets.get(key, ())),
             ])
     return rows
-
-
-def _comment_log_rows(report: dict) -> list[list]:
-    frames = report.get("frames") or {}
-    comments = frames.get("ticket_comments")
-    if comments is None or comments.empty:
-        return []
-    month_keys = set(report.get("month_keys") or set())
-    df = comments[comments["ticket_key"].isin(month_keys)].sort_values(
-        ["ticket_key", "created"], kind="stable",
-    )
-    return [
-        [r["ticket_key"], r["source"], r["created"], r["body"]]
-        for _, r in df.iterrows()
-    ]
 
 
 def _pr_ticket_rows(report: dict) -> list[list]:
@@ -373,12 +516,10 @@ def write_excel_report(report: dict, out_dir="reports", filename: str | None = N
 
     wb = Workbook()
     wb.remove(wb.active)
-    _write_sheet(wb, "1 Ticket", "Table1Ticket", HEADERS_TICKET, _table_tickets(report))
+    _write_dashboard(wb, report)
+    _write_sheet(wb, "2 Ticket", "Table2Ticket", HEADERS_TICKET, _table_tickets(report))
     _write_sheet(
-        wb, "2 Ticket theo tháng", "Table2TicketByMonth", HEADERS_ACTIVE, _active_rows(report),
-    )
-    _write_sheet(
-        wb, "3 Nhật ký comment", "Table3CommentLog", HEADERS_LOG, _comment_log_rows(report),
+        wb, "3 Ticket theo tháng", "Table3TicketByMonth", HEADERS_ACTIVE, _active_rows(report),
     )
     _write_sheet(
         wb, "4 PR x Ticket", "Table4PRTicket", HEADERS_PR, _pr_ticket_rows(report),
