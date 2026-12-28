@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 import pandas as pd
@@ -20,6 +21,18 @@ PROCESSED_FILES = {
     "pr_comments": "pr_comments_classified.csv",
     "ticket_comments": "ticket_comments_classified.csv",
 }
+
+_MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+
+
+def _check_month(value: str) -> None:
+    if not isinstance(value, str) or not _MONTH_RE.match(value):
+        raise ValueError(f"invalid month: {value!r}")
+
+
+def _range_months(from_month: str, to_month: str) -> list[str]:
+    periods = pd.date_range(f"{from_month}-01", f"{to_month}-01", freq="MS")
+    return [p.strftime("%Y-%m") for p in periods]
 
 
 def _matches_azure_repo(series: pd.Series, selectors) -> pd.Series:
@@ -251,7 +264,7 @@ def _retro_points(current: dict, prev: dict | None) -> list[str]:
 
     completion = cur_tickets.get("completion_rate")
     if completion is not None and completion < 0.8:
-        lines.append("Tỷ lệ hoàn thành ticket trong tháng dưới 80%.")
+        lines.append("Tỷ lệ hoàn thành ticket trong kỳ dưới 80%.")
 
     unclassified = cur_comments.get("unclassified_ratio")
     if unclassified is not None and unclassified > 0.3:
@@ -326,12 +339,21 @@ def _repeated_comments(pr_comments, ticket_comments, start, end,
 
 def build_team_report(
     team: str,
-    year_month: str,
+    from_month: str,
+    to_month: str | None = None,
     data_dir="data/raw",
     teams_path="teams.yml",
     teams_dir="teams",
     prev_months: int = 5,
 ) -> dict:
+    _check_month(from_month)
+    if to_month is not None:
+        _check_month(to_month)
+        if to_month < from_month:
+            raise ValueError(f"from_month {from_month} is after to_month {to_month}")
+    single = to_month is None
+    period_to = to_month or from_month
+
     teams = load_teams(teams_path)
     cfg = teams[team]
     src = team_sources(cfg)
@@ -353,7 +375,8 @@ def build_team_report(
         | ((pr_comments["source"] == "github") & _matches_repo(pr_comments["repo"], github_repos))
     ].copy()
 
-    months = months_window(year_month, prev_months + 1)
+    months = months_window(from_month, prev_months + 1) if single else _range_months(from_month, period_to)
+    scope_months = [from_month] if single else months
     month_keys = ticket_keys_by_month(team, months, teams_dir=teams_dir)
     # Backlog is fetched by ticket ID; CSV keys provide its project prefixes.
     csv_prefixes = {k.split("-", 1)[0] for keys in month_keys.values() for k in keys if "-" in k}
@@ -364,6 +387,7 @@ def build_team_report(
         s_ym, e_ym = _month_bounds(ym)
         month_keys[ym] = month_keys.get(ym, set()) | _pr_ticket_keys_in_month(prs, s_ym, e_ym)
     all_month_keys = set().union(*month_keys.values()) if month_keys else set()
+    scope_keys = set().union(*(month_keys.get(ym, set()) for ym in scope_months)) if scope_months else set()
 
     tickets = _exclude_ticket_types(data["tickets"])
     tickets = tickets[tickets["key"].isin(all_month_keys)].copy()
@@ -392,19 +416,35 @@ def build_team_report(
         }
 
     trend = [{"month": ym, **metrics_for(ym)} for ym in months]
-    current = metrics_for(year_month)
-    prev_ym = previous_month(year_month)
-    prev = metrics_for(prev_ym) if prev_ym in months else None
-    s, e = _month_bounds(year_month)
+    if single:
+        current = metrics_for(from_month)
+        prev_ym = previous_month(from_month)
+        prev = metrics_for(prev_ym) if prev_ym in months else None
+    else:
+        start, _ = _month_bounds(from_month)
+        _, end = _month_bounds(period_to)
+        current = {
+            "pr": _pr_metrics(prs, pr_comments, start, end, size),
+            "comments": _comment_metrics(pr_comments, ticket_comments, start, end),
+            "tickets": _ticket_metrics(
+                tickets[tickets["key"].isin(scope_keys)], ticket_comments, links, prs,
+                len(scope_keys), start, end, OPEN_LONG_DAYS, size,
+            ),
+        }
+        prev = None
+    s = _month_bounds(from_month)[0]
+    e = _month_bounds(period_to)[1]
     return {
         "team": team,
-        "month": year_month,
+        "from_month": from_month,
+        "to_month": period_to,
+        "months": months,
         "current": current,
         "trend": trend,
         "retro": _retro_points(current, prev),
         "examples": _examples(pr_comments, ticket_comments, s, e),
         "repeated": _repeated_comments(pr_comments, ticket_comments, s, e),
-        "month_keys": month_keys.get(year_month, set()),
+        "month_keys": scope_keys,
         "month_keys_by_month": {ym: set(keys) for ym, keys in month_keys.items()},
         "links": links,
         "frames": {

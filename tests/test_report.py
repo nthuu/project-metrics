@@ -58,9 +58,9 @@ def _setup(
     }
 
 
-def _report(tmp_path, month="2026-01", prev_months=5, **setup_kw):
+def _report(tmp_path, month="2026-01", prev_months=5, to_month=None, **setup_kw):
     paths = _setup(tmp_path, **setup_kw)
-    return build_team_report("t", month, **paths, prev_months=prev_months)
+    return build_team_report("t", month, to_month, **paths, prev_months=prev_months)
 
 
 def test_report_metrics_end_to_end(tmp_path):
@@ -503,3 +503,102 @@ def test_report_exposes_month_keys_by_month_and_links(tmp_path):
     assert list(rep["links"].columns) == ["ticket_key", "pr_source", "repo", "number"]
     assert list(rep["links"]["ticket_key"]) == ["J-2"]
     assert list(rep["frames"]["ticket_comments"]["phase"]) == ["implementation"]
+
+
+def test_report_single_month_exposes_period_fields(tmp_path):
+    rep = _report(tmp_path, month="2026-01", prev_months=1, months={"2026-01": []})
+    assert rep["from_month"] == "2026-01"
+    assert rep["to_month"] == "2026-01"
+    assert rep["months"] == ["2025-12", "2026-01"]
+    assert "month" not in rep
+
+
+def test_report_range_rejects_bad_bounds(tmp_path):
+    import pytest
+
+    (tmp_path / "bad").mkdir()
+    (tmp_path / "bad2").mkdir()
+    (tmp_path / "order").mkdir()
+    with pytest.raises(ValueError):
+        _report(tmp_path / "bad", month="2026-13", months={"2026-01": []})
+    with pytest.raises(ValueError):
+        _report(tmp_path / "bad2", month="2026-01", to_month="2026-1", months={"2026-01": []})
+    with pytest.raises(ValueError):
+        _report(tmp_path / "order", month="2026-03", to_month="2026-01", months={"2026-01": []})
+
+
+def test_report_range_mode_aggregates_across_months(tmp_path):
+    github = {
+        "prs": [
+            {"source": "github", "repo": "o/r", "number": 1, "title": "J-1 fix",
+             "branch": "j-1", "author": "alice", "state": "closed",
+             "created": "2025-12-05T00:00:00Z", "merged_at": "2025-12-06T00:00:00Z"},
+            {"source": "github", "repo": "o/r", "number": 2, "title": "J-2 fix",
+             "branch": "j-2", "author": "alice", "state": "closed",
+             "created": "2026-01-02T00:00:00Z", "merged_at": "2026-01-02T12:00:00Z"},
+            {"source": "github", "repo": "o/r", "number": 3, "title": "chore",
+             "branch": "chore", "author": "alice", "state": "open",
+             "created": "2026-01-10T00:00:00Z", "merged_at": None},
+        ],
+        "pr_comments": [
+            {"source": "github", "repo": "o/r", "pr_number": 1, "kind": "review_comment",
+             "author": "bob", "created": "2025-12-05T10:00:00Z", "body": "LGTM"},
+            {"source": "github", "repo": "o/r", "pr_number": 2, "kind": "review_comment",
+             "author": "bob", "created": "2026-01-02T02:00:00Z", "body": "must fix"},
+        ],
+    }
+    jira = {
+        "tickets": [
+            {"source": "jira", "key": "J-1", "project": "J", "title": "Dec done",
+             "status": "Done", "status_category": "done", "type": "Story",
+             "created": "2025-12-10T00:00:00Z", "updated": "2025-12-20T00:00:00Z",
+             "closed": "2025-12-20T00:00:00Z"},
+            {"source": "jira", "key": "J-2", "project": "J", "title": "Jan done",
+             "status": "Done", "status_category": "done", "type": "Story",
+             "created": "2026-01-02T00:00:00Z", "updated": "2026-01-03T00:00:00Z",
+             "closed": "2026-01-03T00:00:00Z"},
+            {"source": "jira", "key": "J-3", "project": "J", "title": "Jan open",
+             "status": "Open", "status_category": "open", "type": "Bug",
+             "created": "2026-01-05T00:00:00Z", "updated": "2026-01-05T00:00:00Z",
+             "closed": None},
+            {"source": "jira", "key": "J-4", "project": "J", "title": "Outside list",
+             "status": "Open", "status_category": "open", "type": "Story",
+             "created": "2026-01-06T00:00:00Z", "updated": "2026-01-06T00:00:00Z",
+             "closed": None},
+        ],
+        "ticket_comments": [
+            {"source": "jira", "ticket_key": "J-1", "author": "a",
+             "created": "2025-12-15T00:00:00Z", "body": "minor"},
+            {"source": "jira", "ticket_key": "J-2", "author": "a",
+             "created": "2026-01-02T01:00:00Z", "body": "bug"},
+        ],
+    }
+    rep = _report(
+        tmp_path, month="2025-12", to_month="2026-01",
+        months={"2025-12": ["J-1"], "2026-01": ["J-2", "J-3"]},
+        github=github, jira=jira,
+    )
+    assert rep["from_month"] == "2025-12" and rep["to_month"] == "2026-01"
+    assert rep["months"] == ["2025-12", "2026-01"]
+    assert "month" not in rep
+    assert rep["month_keys_by_month"] == {
+        "2025-12": {"J-1"}, "2026-01": {"J-2", "J-3"},
+    }
+    assert rep["month_keys"] == {"J-1", "J-2", "J-3"}
+    assert [t["month"] for t in rep["trend"]] == ["2025-12", "2026-01"]
+    assert rep["trend"][0]["tickets"]["completion_rate"] == 1.0
+    assert rep["trend"][1]["tickets"]["completion_rate"] == 0.5
+
+    pr, com, tic = rep["current"]["pr"], rep["current"]["comments"], rep["current"]["tickets"]
+    assert pr["opened"] == 3 and pr["merged"] == 2
+    assert pr["median_merge_hours"] == 18.0
+    assert com["total"] == 4
+    assert com["counts"]["blocker"] == 1 and com["counts"]["major"] == 1
+    assert tic["in_list"] == 3 and tic["closed_in_month"] == 2
+    assert tic["completion_rate"] == 0.6667
+    assert tic["median_lead_days"] == 5.5
+    assert tic["tickets_with_blocker_ratio"] == 0.3333
+    assert tic["median_prs_per_ticket"] == 1.0
+    assert rep["examples"]["blocker"] == ["must fix"]
+    assert rep["examples"]["praise"] == ["LGTM"]
+    assert rep["retro"] == ["Tỷ lệ hoàn thành ticket trong kỳ dưới 80%."]
