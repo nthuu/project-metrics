@@ -426,7 +426,7 @@ def fetch_azure(repos, since: dt.date, until: dt.date, org: str,
 def fetch_backlog(keys, since: dt.date, until: dt.date, space: str, api_key: str,
                   *, http=None) -> dict:
     http = http or requests.Session()
-    base = f"https://{space}.backlog.com/api/v2"
+    base = f"https://{space}/api/v2"
     tickets, comments = [], []
     seen = set()
     _, end_excl = fetch_window(since, until)
