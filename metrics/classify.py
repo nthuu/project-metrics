@@ -32,6 +32,40 @@ KEYWORDS: dict[str, list[str]] = {
     ],
 }
 
+PHASES = ["investigation", "estimation", "design", "implementation", "test", "release"]
+PHASE_UNKNOWN = "unknown"
+
+# Editable phase keyword table. Order of dict keys = priority (first match wins).
+PHASE_KEYWORDS: dict[str, list[str]] = {
+    "investigation": [
+        "investigate", "investigation", "research", "analyze", "analysis", "spike",
+        "root cause", "requirement", "requirements",
+        "調査", "分析", "要件", "ヒアリング", "原因",
+    ],
+    "estimation": [
+        "estimate", "estimation", "estimated", "man-day", "man day",
+        "見積", "工数", "規模",
+    ],
+    "design": [
+        "design", "spec", "specification", "architecture",
+        "設計", "仕様", "画面設計", "基本設計", "詳細設計", "アーキテクチャ",
+    ],
+    "implementation": [
+        "implement", "implementation", "implemented", "coding", "commit",
+        "実装", "コーディング", "コミット", "プッシュ", "コード変更",
+    ],
+    "test": [
+        "test", "tests", "tested", "testing", "qa", "verify", "verification",
+        "regression", "unit test", "integration test",
+        "テスト", "検証", "動作確認", "単体テスト", "結合テスト",
+    ],
+    "release": [
+        "release", "released", "deploy", "deployed", "deployment",
+        "production", "rollout", "rollback",
+        "リリース", "デプロイ", "本番", "公開", "展開", "ロールバック",
+    ],
+}
+
 BOT_NAMES: set[str] = {
     "dependabot[bot]", "dependabot", "github-actions[bot]", "azure-pipelines[bot]",
     "codecov[bot]", "renovate[bot]", "sonarcloud[bot]", "stale[bot]",
@@ -61,11 +95,23 @@ def classify_comment(body: str) -> str | None:
     return "unclassified"
 
 
+def classify_phase(body: str) -> str | None:
+    text = body or ""
+    if not re.search(r"\w", text):
+        return None
+    lower = text.lower()
+    for phase, keywords in PHASE_KEYWORDS.items():
+        if any(_match(lower, kw) for kw in keywords):
+            return phase
+    return PHASE_UNKNOWN
+
+
 def filter_comments(df: pd.DataFrame) -> pd.DataFrame:
     """Drop bot comments and label the rest; empty/emoji bodies keep the row with label None."""
     if df.empty:
         out = df.copy()
         out["label"] = pd.Series(dtype="object")
+        out["phase"] = pd.Series(dtype="object")
         return out
     if "is_bot" in df.columns:
         keep = ~df["is_bot"].fillna(False).astype(bool)
@@ -73,6 +119,7 @@ def filter_comments(df: pd.DataFrame) -> pd.DataFrame:
         keep = ~df["author"].fillna("").map(is_bot)
     out = df[keep].copy()
     out["label"] = out["body"].fillna("").map(classify_comment)
+    out["phase"] = out["body"].fillna("").map(classify_phase)
     return out.reset_index(drop=True)
 
 

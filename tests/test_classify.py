@@ -75,3 +75,41 @@ def test_filter_comments_uses_is_bot_column_when_present():
     })
     out = filter_comments(df)
     assert list(out["author"]) == ["alice"]
+
+
+def test_classify_phase_each_phase_japanese_and_english():
+    from metrics.classify import classify_phase
+
+    cases = {
+        "investigation": ["Please investigate the root cause", "調査結果を共有します"],
+        "estimation": ["Need an estimate by Friday", "見積を更新しました"],
+        "design": ["Update the API design", "設計書を確認してください"],
+        "implementation": ["Implemented the change", "実装しました"],
+        "test": ["unit test passed", "テスト完了です"],
+        "release": ["ready for release", "本番デプロイの準備"],
+    }
+    for phase, bodies in cases.items():
+        for body in bodies:
+            assert classify_phase(body) == phase
+
+
+def test_classify_phase_priority_unknown_and_empty():
+    from metrics.classify import classify_phase
+
+    assert classify_phase("テストの設計") == "design"  # design ưu tiên trước test
+    assert classify_phase("Please take a look") == "unknown"
+    assert classify_phase("   ") is None
+    assert classify_phase("👍") is None
+
+
+def test_filter_comments_adds_phase_independent_of_label():
+    from metrics.classify import filter_comments
+
+    df = pd.DataFrame({
+        "author": ["alice", "bob", "carol"],
+        "body": ["minor: design doc", "実装しました", ""],
+    })
+    out = filter_comments(df)
+    assert list(out["label"][:2]) == ["minor", "unclassified"]
+    assert list(out["phase"][:2]) == ["design", "implementation"]
+    assert pd.isna(out["label"].iloc[2]) and pd.isna(out["phase"].iloc[2])
