@@ -103,3 +103,62 @@ def test_sheet1_formula_like_title_is_text(tmp_path):
     assert cell.value == "=cmd()"
     assert cell.data_type == "s"
     assert all(c.data_type != "f" for row in ws.iter_rows() for c in row)
+
+
+HEADERS_ACTIVE = [
+    "Tháng", "Key", "Tiêu đề", "Status", "Đóng lúc (UTC)",
+    "Số comment trong tháng", "Số PR trong tháng",
+]
+
+
+def test_sheet2_active_tickets_by_month(tmp_path):
+    github = {
+        "prs": [{
+            "source": "github", "repo": "o/r", "number": 1, "title": "J-1 fix",
+            "description": "", "branch": "j-1", "author": "alice", "state": "closed",
+            "created": "2026-01-02T00:00:00Z", "merged_at": "2026-01-02T12:00:00Z",
+            "closed_at": "2026-01-02T12:00:00Z", "reviewers": [],
+        }],
+        "pr_comments": [],
+    }
+    tickets = [
+        ("J-1", "Carry over", "Done", "done", "2025-12-20T00:00:00Z", "2026-01-03T00:00:00Z"),
+        ("J-2", "Dec only", "Done", "done", "2025-12-10T00:00:00Z", "2025-12-20T00:00:00Z"),
+        ("J-3", "Jan new", "Open", "open", "2026-01-05T00:00:00Z", None),
+        ("J-4", "Comment active", "Open", "open", "2025-11-25T00:00:00Z", None),
+    ]
+    comments = [
+        ("J-1", "2025-12-25T00:00:00Z", "looks good"),
+        ("J-1", "2026-01-02T01:00:00Z", "must fix"),
+        ("J-2", "2025-12-15T00:00:00Z", "minor"),
+        ("J-3", "2026-01-05T00:00:00Z", "bug"),
+        ("J-4", "2026-01-10T00:00:00Z", "test"),
+    ]
+    jira = {
+        "tickets": [{
+            "source": "jira", "key": key, "project": "J", "title": title,
+            "status": status, "status_category": category, "type": "Story",
+            "created": created, "updated": closed or created, "closed": closed,
+        } for key, title, status, category, created, closed in tickets],
+        "ticket_comments": [{
+            "source": "jira", "ticket_key": key, "author": "a",
+            "created": created, "body": body,
+        } for key, created, body in comments],
+    }
+    rep = _report(
+        tmp_path, month="2026-01", prev_months=1,
+        months={"2025-12": ["J-1", "J-2", "J-4"], "2026-01": ["J-3"]},
+        github=github, jira=jira,
+    )
+    wb = load_workbook(write_excel_report(rep, tmp_path / "reports"))
+    ws = wb["2 Ticket theo tháng"]
+    assert _headers(ws) == HEADERS_ACTIVE
+    assert _rows(ws) == [
+        ["2025-12", "J-1", "Carry over", "Done", dt.datetime(2026, 1, 3), 1, 0],
+        ["2025-12", "J-2", "Dec only", "Done", dt.datetime(2025, 12, 20), 1, 0],
+        ["2025-12", "J-4", "Comment active", "Open", None, 0, 0],
+        ["2026-01", "J-1", "Carry over", "Done", dt.datetime(2026, 1, 3), 1, 1],
+        ["2026-01", "J-3", "Jan new", "Open", None, 1, 0],
+        ["2026-01", "J-4", "Comment active", "Open", None, 1, 0],
+    ]
+    assert ws.tables["Table2TicketByMonth"].ref == "A1:G7"

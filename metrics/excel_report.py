@@ -17,6 +17,10 @@ HEADERS_TICKET = [
     "Tạo lúc (UTC)", "Cập nhật lúc (UTC)", "Đóng lúc (UTC)", "Lead time (ngày)",
     "Độ khó", "Điểm độ khó", "Số comment", "Comment blocker/major", "Số PR liên kết",
 ]
+HEADERS_ACTIVE = [
+    "Tháng", "Key", "Tiêu đề", "Status", "Đóng lúc (UTC)",
+    "Số comment trong tháng", "Số PR trong tháng",
+]
 
 HEADER_FONT = Font(bold=True)
 HEADER_FILL = PatternFill("solid", fgColor="DDEBF7")
@@ -143,6 +147,72 @@ def _table_tickets(report: dict) -> list[list]:
     return rows
 
 
+def _active_rows(report: dict) -> list[list]:
+    frames = report.get("frames") or {}
+    tickets = frames.get("tickets")
+    if tickets is None or tickets.empty:
+        return []
+    months = [t["month"] for t in report.get("trend") or [] if t.get("month")]
+    keys_by_month = report.get("month_keys_by_month") or {}
+
+    comments = frames.get("ticket_comments")
+    if comments is None or comments.empty:
+        comments = pd.DataFrame(columns=["ticket_key", "created"])
+
+    links = report.get("links")
+    prs = frames.get("prs")
+    joined = None
+    if links is not None and not links.empty and prs is not None and not prs.empty:
+        joined = links.merge(
+            prs[["source", "repo", "number", "created", "merged_at"]],
+            left_on=["pr_source", "repo", "number"],
+            right_on=["source", "repo", "number"],
+            how="inner",
+        )
+
+    ordered = tickets.sort_values("key")
+    rows = []
+    for ym in months:
+        start, end = _month_bounds(ym)
+        month_set = set(keys_by_month.get(ym, set()))
+
+        if comments.empty:
+            comment_counts = {}
+        else:
+            c_created = comments["created"]
+            in_month = c_created.notna() & (c_created >= start) & (c_created < end)
+            comment_counts = comments[in_month].groupby("ticket_key").size().to_dict()
+
+        pr_sets: dict[str, set] = {}
+        if joined is not None and not joined.empty:
+            created = joined["created"]
+            merged = joined["merged_at"]
+            active = ((created >= start) & (created < end)) | ((merged >= start) & (merged < end))
+            for _, r in joined[active].iterrows():
+                pr_sets.setdefault(r["ticket_key"], set()).add(
+                    (r["pr_source"], r["repo"], r["number"])
+                )
+
+        for _, t in ordered.iterrows():
+            key = t["key"]
+            created = t.get("created")
+            closed = t.get("closed")
+            active = (
+                key in month_set
+                or (pd.notna(created) and start <= created < end)
+                or (pd.notna(closed) and start <= closed < end)
+                or key in comment_counts
+                or key in pr_sets
+            )
+            if not active:
+                continue
+            rows.append([
+                ym, key, t.get("title"), t.get("status"), closed,
+                int(comment_counts.get(key, 0)), len(pr_sets.get(key, ())),
+            ])
+    return rows
+
+
 def write_excel_report(report: dict, out_dir="reports", filename: str | None = None) -> Path:
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -152,5 +222,8 @@ def write_excel_report(report: dict, out_dir="reports", filename: str | None = N
     wb = Workbook()
     wb.remove(wb.active)
     _write_sheet(wb, "1 Ticket", "Table1Ticket", HEADERS_TICKET, _table_tickets(report))
+    _write_sheet(
+        wb, "2 Ticket theo tháng", "Table2TicketByMonth", HEADERS_ACTIVE, _active_rows(report),
+    )
     wb.save(path)
     return path
