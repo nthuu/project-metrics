@@ -16,14 +16,15 @@ SEVERE = {"blocker", "major"}
 EN = {
     "meta.report": "Team quality report",
     "meta.month": "Month {month}",
+    "meta.period": "Period {from} – {to}",
     "meta.created": "Generated {date}",
     "standfirst": (
         "Aggregated per team, not a performance review of individuals. Comment labels "
         "and ticket difficulty come from keyword and scoring heuristics — check them "
         "with the team in the retro."
     ),
-    "hero.cap": "Ticket completion rate this month",
-    "hero.detail": "{closed}/{total} tickets from the month's list closed",
+    "hero.cap": "Ticket completion rate this period",
+    "hero.detail": "{closed}/{total} tickets from the period's list closed",
     "sig.closed": "Tickets closed per member",
     "sig.merged": "PRs merged per member",
     "sig.blocker": "Blocker/major comment share",
@@ -36,20 +37,20 @@ EN = {
     "nav.repeated": "Repeats",
     "sec.repeated": "Repeated comments",
     "repeated.lead": (
-        "{total} comments across {groups} recurring groups this month "
+        "{total} comments across {groups} recurring groups this period "
         "(same text, case-insensitive)."
     ),
-    "repeated.empty": "No repeated comments this month.",
+    "repeated.empty": "No repeated comments this period.",
     "repeated.sources": "{pr} on PRs, {ticket} on tickets",
     "nav.tickets": "Tickets",
     "nav.trend": "Trend",
     "nav.retro": "Retro topics",
     "nav.detail": "Details",
     "sec.overview": "Overview",
-    "ov.in_list": "Tickets in the month's list",
-    "ov.closed": "Tickets closed this month",
-    "ov.pr_opened": "PRs opened this month",
-    "ov.pr_merged": "PRs merged this month",
+    "ov.in_list": "Tickets in the period's list",
+    "ov.closed": "Tickets closed this period",
+    "ov.pr_opened": "PRs opened this period",
+    "ov.pr_merged": "PRs merged this period",
     "col.metric": "Metric",
     "col.value": "Value",
     "sec.pr": "PR flow",
@@ -96,7 +97,7 @@ EN = {
     "col.unclassified": "Unclassified",
     "col.merge_hours": "Median merge (hours)",
     "sec.retro": "Points for retro",
-    "retro.empty": "No automatic highlights this month.",
+    "retro.empty": "No automatic highlights this period.",
     "retro.note": (
         "Figures come from keyword and rule heuristics. Check them with the team "
         "before drawing conclusions."
@@ -134,8 +135,8 @@ EN = {
 }
 
 RETRO_EN = {
-    "Tỷ lệ hoàn thành ticket trong tháng dưới 80%.":
-        "Ticket completion rate this month is below 80%.",
+    "Tỷ lệ hoàn thành ticket trong kỳ dưới 80%.":
+        "Ticket completion rate this period is below 80%.",
     "Nhiều comment chưa phân loại (>30%) — nên bổ sung từ khóa.":
         "Many comments are unclassified (>30%) — consider adding keywords.",
     "Tỷ lệ comment blocker/major tăng so với tháng trước.":
@@ -407,7 +408,11 @@ def _month_bounds(year_month: str) -> tuple[pd.Timestamp, pd.Timestamp]:
 
 def _render_html(report: dict) -> str:
     team = report.get("team", "")
-    month = report.get("month", "")
+    from_month = report.get("from_month") or report.get("month", "")
+    to_month = report.get("to_month") or from_month
+    single = from_month == to_month
+    vi_period = f"Tháng {from_month}" if single else f"Kỳ {from_month} – {to_month}"
+    en_period = f"Month {from_month}" if single else f"Period {from_month} – {to_month}"
     cur = report.get("current") or {}
     pr = cur.get("pr") or {}
     com = cur.get("comments") or {}
@@ -425,7 +430,8 @@ def _render_html(report: dict) -> str:
 
     pr_frame = frames.get("prs")
     if pr_frame is not None and not pr_frame.empty:
-        start, end = _month_bounds(month)
+        start, _ = _month_bounds(from_month)
+        _, end = _month_bounds(to_month)
         created = pd.to_datetime(pr_frame["created"], utc=True)
         merged = pd.to_datetime(pr_frame["merged_at"], utc=True)
         pr_frame = pr_frame[
@@ -467,7 +473,7 @@ def _render_html(report: dict) -> str:
     if rep_items:
         rep_lead_vi = (
             f"{repeated.get('comment_count', 0)} comment thuộc "
-            f"{repeated.get('group_count', 0)} nhóm lặp lại trong tháng này "
+            f"{repeated.get('group_count', 0)} nhóm lặp lại trong kỳ này "
             "(cùng nội dung, không phân biệt hoa thường)."
         )
         rep_lead = _t(
@@ -496,7 +502,7 @@ def _render_html(report: dict) -> str:
         )
     else:
         repeated_html = (
-            f'<p class="empty">{_t("repeated.empty", "Chưa có comment lặp lại trong tháng này.")}</p>'
+            f'<p class="empty">{_t("repeated.empty", "Chưa có comment lặp lại trong kỳ này.")}</p>'
         )
 
     breakdown = tic.get("difficulty_breakdown") or {}
@@ -518,7 +524,7 @@ def _render_html(report: dict) -> str:
     else:
         retro_html = (
             '<div class="retro-note">'
-            f'<p>{_t("retro.empty", "Không có điểm nổi bật tự động trong tháng này.")}</p>'
+            f'<p>{_t("retro.empty", "Không có điểm nổi bật tự động trong kỳ này.")}</p>'
             f'<p class="note">{retro_note}</p></div>'
         )
 
@@ -530,9 +536,8 @@ def _render_html(report: dict) -> str:
     en_json = json.dumps(EN, ensure_ascii=False).replace("</", "<\\/")
     retro_json = json.dumps(RETRO_EN, ensure_ascii=False).replace("</", "<\\/")
 
-    vi_month = f"Tháng {month}"
     vi_created = f"Lập ngày {generated}"
-    vi_hero = f"{_fmt(closed_in)}/{_fmt(in_list)} ticket trong danh sách tháng đã đóng"
+    vi_hero = f"{_fmt(closed_in)}/{_fmt(in_list)} ticket trong danh sách kỳ đã đóng"
     vi_comments = (
         f"Tỷ lệ blocker/major là {_pct(com.get('blocker_major_ratio'))}; "
         f"chưa phân loại {_pct(com.get('unclassified_ratio'))} "
@@ -545,12 +550,12 @@ def _render_html(report: dict) -> str:
     vi_trend_title = f"Xu hướng {len(trend)} tháng"
 
     return f"""<!doctype html>
-<html lang="vi" data-team="{_esc(team)}" data-month="{_esc(month)}">
+<html lang="vi" data-team="{_esc(team)}" data-from-month="{_esc(from_month)}" data-to-month="{_esc(to_month)}" data-period-vi="{_esc(vi_period)}" data-period-en="{_esc(en_period)}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>Biên bản retro: {_esc(team)}, tháng {_esc(month)}</title>
+<title>Biên bản retro: {_esc(team)}, {_esc(vi_period)}</title>
 <script>
 try {{
   var savedTheme = localStorage.getItem("report-theme");
@@ -1139,7 +1144,7 @@ figcaption + .chart {{ margin-top: 4px; }}
   <header class="masthead">
     <div class="masthead-meta">
       <span>{_t("meta.report", "Báo cáo chất lượng team")}</span>
-      <span>{_t("meta.month", vi_month, month=month)}</span>
+      <span>{_t("meta.month", vi_period, month=from_month) if single else _t("meta.period", vi_period, **{"from": from_month, "to": to_month})}</span>
       <span>{_t("meta.created", vi_created, date=generated)}</span>
       <div class="meta-tools">
         <span class="lang-switch" role="group" aria-label="Ngôn ngữ / Language">
@@ -1156,7 +1161,7 @@ figcaption + .chart {{ margin-top: 4px; }}
     <p class="standfirst">{_t("standfirst", "Báo cáo gộp theo team, không đánh giá cá nhân. Comment được phân loại bằng keyword và độ khó ticket là heuristic — nên đối chiếu lại khi họp retro.")}</p>
     <div class="hero">
       <div>
-        <p class="hero-cap">{_t("hero.cap", "Tỷ lệ hoàn thành ticket trong tháng")}</p>
+        <p class="hero-cap">{_t("hero.cap", "Tỷ lệ hoàn thành ticket trong kỳ")}</p>
         <p class="hero-number">{_esc(_pct(completion))}</p>
         <p class="hero-detail">{_t("hero.detail", vi_hero, closed=_fmt(closed_in), total=_fmt(in_list))}</p>
       </div>
@@ -1190,10 +1195,10 @@ figcaption + .chart {{ margin-top: 4px; }}
       <section id="overview">
         <h2>{_t("sec.overview", "Tổng quan")}</h2>
         {_ledger([
-            [("ov.in_list", "Ticket trong danh sách tháng"), tic.get("in_list")],
-            [("ov.closed", "Ticket đóng trong tháng"), tic.get("closed_in_month")],
-            [("ov.pr_opened", "PR mở trong tháng"), pr.get("opened")],
-            [("ov.pr_merged", "PR merge trong tháng"), pr.get("merged")],
+            [("ov.in_list", "Ticket trong danh sách kỳ"), tic.get("in_list")],
+            [("ov.closed", "Ticket đóng trong kỳ"), tic.get("closed_in_month")],
+            [("ov.pr_opened", "PR mở trong kỳ"), pr.get("opened")],
+            [("ov.pr_merged", "PR merge trong kỳ"), pr.get("merged")],
         ])}
       </section>
 
@@ -1223,8 +1228,8 @@ figcaption + .chart {{ margin-top: 4px; }}
       <section id="tickets">
         <h2>{_t("sec.tickets", "Ticket")}</h2>
         {_ledger([
-            [("ov.in_list", "Ticket trong danh sách tháng"), tic.get("in_list")],
-            [("ov.closed", "Ticket đóng trong tháng"), tic.get("closed_in_month")],
+            [("ov.in_list", "Ticket trong danh sách kỳ"), tic.get("in_list")],
+            [("ov.closed", "Ticket đóng trong kỳ"), tic.get("closed_in_month")],
             [("tickets.completion", "Tỷ lệ hoàn thành"), _pct(tic.get("completion_rate"))],
             [("tickets.closed_per_member", "Ticket đóng mỗi thành viên"), tic.get("closed_per_member")],
             [("tickets.lead", "Lead time, trung vị (ngày)"), tic.get("median_lead_days")],
@@ -1381,11 +1386,11 @@ document.querySelectorAll("table.filter-table").forEach(function (table) {{
     var en = lang === "en";
     document.documentElement.lang = en ? "en" : "vi";
     var root = document.documentElement;
-    var titleTpl = en ? "Retro report: {{team}}, {{month}}"
-                      : "Biên bản retro: {{team}}, tháng {{month}}";
+    var titleTpl = en ? "Retro report: {{team}}, {{period}}"
+                      : "Biên bản retro: {{team}}, {{period}}";
     document.title = titleTpl
       .replace("{{team}}", root.dataset.team || "")
-      .replace("{{month}}", root.dataset.month || "");
+      .replace("{{period}}", en ? (root.dataset.periodEn || "") : (root.dataset.periodVi || ""));
     document.querySelectorAll("[data-i18n]").forEach(function (el) {{
       if (el.dataset.vi === undefined) el.dataset.vi = el.textContent;
       var key = el.dataset.i18n;
@@ -1466,7 +1471,8 @@ document.querySelectorAll("table.filter-table").forEach(function (table) {{
 def write_html_report(report: dict, out_dir="reports", filename: str | None = None) -> Path:
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    name = filename or f"{report['team']}-{report['month']}.html"
+    suffix = report["from_month"] if report["from_month"] == report["to_month"] else f"{report['from_month']}_{report['to_month']}"
+    name = filename or f"{report['team']}-{suffix}.html"
     path = out / name
     path.write_text(_render_html(report), encoding="utf-8")
     return path

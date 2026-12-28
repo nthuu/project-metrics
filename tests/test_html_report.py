@@ -209,3 +209,61 @@ def test_html_report_shows_repeated_comments(tmp_path):
     assert "×2" in html
     assert "must fix" in html
     assert "nhóm lặp lại" in html
+
+
+def test_html_range_report_shows_period_and_scope(tmp_path):
+    github = {
+        "prs": [
+            {"source": "github", "repo": "o/r", "number": 1, "title": "J-1 JanPR",
+             "branch": "j-1", "author": "alice", "state": "closed",
+             "created": "2026-01-05T00:00:00Z", "merged_at": "2026-01-06T00:00:00Z"},
+            {"source": "github", "repo": "o/r", "number": 2, "title": "J-2 FebPR",
+             "branch": "j-2", "author": "alice", "state": "closed",
+             "created": "2026-02-05T00:00:00Z", "merged_at": "2026-02-06T00:00:00Z"},
+            {"source": "github", "repo": "o/r", "number": 3, "title": "J-3 MarPR",
+             "branch": "j-3", "author": "alice", "state": "closed",
+             "created": "2026-03-05T00:00:00Z", "merged_at": "2026-03-06T00:00:00Z"},
+        ],
+        "pr_comments": [],
+    }
+    jira = {"tickets": [
+        {"source": "jira", "key": "J-1", "project": "J", "title": "T1",
+         "status": "Done", "status_category": "done", "type": "Story",
+         "created": "2026-01-01T00:00:00Z", "updated": "2026-01-02T00:00:00Z",
+         "closed": "2026-01-02T00:00:00Z"},
+        {"source": "jira", "key": "J-2", "project": "J", "title": "T2",
+         "status": "Done", "status_category": "done", "type": "Story",
+         "created": "2026-02-01T00:00:00Z", "updated": "2026-02-02T00:00:00Z",
+         "closed": "2026-02-02T00:00:00Z"},
+        {"source": "jira", "key": "J-3", "project": "J", "title": "T3",
+         "status": "Done", "status_category": "done", "type": "Story",
+         "created": "2026-03-01T00:00:00Z", "updated": "2026-03-02T00:00:00Z",
+         "closed": "2026-03-02T00:00:00Z"},
+    ], "ticket_comments": []}
+    rep = _report(
+        tmp_path, month="2026-01", to_month="2026-02",
+        months={"2026-01": ["J-1"], "2026-02": ["J-2"], "2026-03": ["J-3"]},
+        github=github, jira=jira,
+    )
+    path = write_html_report(rep, tmp_path / "reports")
+    assert path == tmp_path / "reports" / "t-2026-01_2026-02.html"
+    html = path.read_text(encoding="utf-8")
+    assert "Kỳ 2026-01 – 2026-02" in html
+    assert 'data-from-month="2026-01"' in html
+    assert 'data-to-month="2026-02"' in html
+    assert 'data-period-en="Period 2026-01 – 2026-02"' in html
+    assert "data-month=" not in html
+    assert "JanPR" in html and "FebPR" in html and "MarPR" not in html
+    assert "<td>J-1</td>" in html and "<td>J-2</td>" in html
+    assert "<td>J-3</td>" not in html
+    assert "Tỷ lệ hoàn thành ticket trong kỳ" in html
+
+
+def test_html_single_month_keeps_month_period_label(tmp_path):
+    rep = _report(tmp_path, months={"2026-01": ["J-1"]})
+    path = write_html_report(rep, tmp_path / "reports")
+    assert path == tmp_path / "reports" / "t-2026-01.html"
+    html = path.read_text(encoding="utf-8")
+    assert "Tháng 2026-01" in html
+    assert 'data-period-en="Month 2026-01"' in html
+    assert "Tỷ lệ hoàn thành ticket trong kỳ" in html
