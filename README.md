@@ -53,16 +53,18 @@ Phạm vi: item có hoạt động trong khoảng thời gian + item còn mở +
 ### 2. Chạy báo cáo
 
 ```bash
-.venv/Scripts/python report.py --team team-a --month 2026-01
+.venv/Scripts/python report.py --team team-a                                  # mặc định: toàn bộ data (dải tháng từ tickets-YYYY-MM.csv)
+.venv/Scripts/python report.py --team team-a --from-month 2026-01 --to-month 2026-12
+.venv/Scripts/python report.py --team team-a --month 2026-12                  # báo cáo 1 tháng như cũ
 ```
 
-Mặc định `--team` = team đầu tiên trong `teams.yml`, `--month` = tháng hiện tại. Thư mục lấy từ env (hoặc cờ `--data-dir`, `--teams`, `--teams-dir`, `--processed-dir`, `--reports-dir`): `DATA_DIR` (mặc định `data/raw`; `report.py` đọc `DATA_DIR/<team>/` nếu có, không thì `DATA_DIR` cho layout phẳng/demo), `TEAMS_PATH` (`teams.yml`), `TEAMS_DIR` (`teams`), `PROCESSED_DIR` (`data/processed`), `REPORTS_DIR` (`reports`). Lệnh in tóm tắt + điểm retro, ghi `data/processed/*.csv`, sinh **HTML report tự chứa** `reports/<team>-<YYYY-MM>.html` và **Excel** `reports/<team>-<YYYY-MM>.xlsx`.
+`--team` mặc định là team đầu tiên trong `teams.yml`. Không truyền cờ tháng → báo cáo kỳ từ tháng đầu đến tháng cuối có file `teams/<team>/tickets-YYYY-MM.csv` (không có file nào → tháng hiện tại). `--from-month`/`--to-month` (env `FROM_MONTH`/`TO_MONTH`) chọn kỳ inclusive; chỉ truyền một đầu thì đầu còn lại lấy từ dải CSV. `--month` (env `MONTH`) là báo cáo 1 tháng như cũ và không dùng chung với `--from-month`/`--to-month`. Thư mục lấy từ env (hoặc cờ `--data-dir`, `--teams`, `--teams-dir`, `--processed-dir`, `--reports-dir`): `DATA_DIR` (mặc định `data/raw`; `report.py` đọc `DATA_DIR/<team>/` nếu có, không thì `DATA_DIR` cho layout phẳng/demo), `TEAMS_PATH` (`teams.yml`), `TEAMS_DIR` (`teams`), `PROCESSED_DIR` (`data/processed`), `REPORTS_DIR` (`reports`). Lệnh in tóm tắt + điểm retro, ghi `data/processed/*.csv`, sinh **HTML report tự chứa** và **Excel**: báo cáo 1 tháng `reports/<team>-<YYYY-MM>.html/.xlsx`; báo cáo kỳ `reports/<team>-<from>_<to>.html/.xlsx` (from == to dùng tên 1 tháng).
 
 ### 3. Báo cáo HTML và Excel
 
-Mỗi lần chạy sinh một file `reports/<team>-<YYYY-MM>.html` (đổi thư mục bằng env `REPORTS_DIR`): CSS/JS/chart SVG nằm hết trong file, mở trực tiếp bằng trình duyệt, không cần mạng hay server — gửi Slack/mail cho team như file Excel. Bảng chi tiết ticket/PR có lọc và sort.
+Mỗi lần chạy sinh một file HTML (`reports/<team>-<YYYY-MM>.html` cho 1 tháng, `reports/<team>-<from>_<to>.html` cho kỳ; đổi thư mục bằng env `REPORTS_DIR`): CSS/JS/chart SVG nằm hết trong file, mở trực tiếp bằng trình duyệt, không cần mạng hay server — gửi Slack/mail cho team như file Excel. Bảng chi tiết ticket/PR có lọc và sort. Báo cáo kỳ tổng hợp metric trên toàn kỳ, nhãn "Kỳ from – to", bảng chi tiết gồm ticket/PR của cả kỳ; báo cáo 1 tháng giữ trend 6 tháng như trước.
 
-Cùng lần chạy đó sinh file Excel `reports/<team>-<YYYY-MM>.xlsx` cho manager theo dõi tiến độ theo tháng: 6 sheet, mỗi sheet là một Excel Table (có lọc/sort sẵn) — `1 Ticket` (danh sách ticket trong tháng + tổng hợp hoạt động), `2 Ticket theo tháng` (ticket active trong cửa sổ xu hướng theo từng tháng), `3 Nhật ký comment` (comment của các ticket trong tháng), `4 PR x Ticket` (PR trong tháng × ticket liên kết, mỗi dòng một cặp), `5 Comment` (comment có nội dung trong tháng, kèm nhãn nội dung + phase), `6 Phân loại comment` (bảng chéo nhãn nội dung × phase). Không có cột tác giả/assignee/reporter ở bất kỳ sheet nào; mọi giờ là UTC (ghi rõ `(UTC)` trên tiêu đề cột).
+Cùng lần chạy đó sinh file Excel `reports/<team>-<suffix>.xlsx` (suffix `<from>_<to>` cho kỳ, `<YYYY-MM>` cho 1 tháng) cho manager theo dõi tiến độ: 6 sheet, mỗi sheet là một Excel Table (có lọc/sort sẵn) — `1 Ticket` (danh sách ticket trong kỳ + tổng hợp hoạt động), `2 Ticket theo tháng` (ticket active trong cửa sổ xu hướng theo từng tháng), `3 Nhật ký comment` (comment của các ticket trong kỳ), `4 PR x Ticket` (PR trong kỳ × ticket liên kết, mỗi dòng một cặp), `5 Comment` (comment có nội dung trong kỳ, kèm nhãn nội dung + phase), `6 Phân loại comment` (bảng chéo nhãn nội dung × phase). Không có cột tác giả/assignee/reporter ở bất kỳ sheet nào; mọi giờ là UTC (ghi rõ `(UTC)` trên tiêu đề cột).
 
 ### 4. Data giả để chạy thử
 
@@ -77,6 +79,7 @@ Generator deterministic theo `--seed`, sinh đủ 4 nguồn raw, `teams.yml`, CS
 
 - **Nhãn comment** (`blocker`, `major`, `minor`, `nit`, `question`, `praise`, `unclassified`): khớp keyword theo thứ tự ưu tiên, từ khóa tiếng Anh khớp theo word boundary, tiếng Nhật khớp substring; không khớp vào `unclassified`. Sửa bảng keyword ở `metrics/classify.py`. Tỷ lệ `unclassified` cao = rule chưa đủ tốt, nên bổ sung từ khóa.
 - **Phase comment** (`investigation`, `estimation`, `design`, `implementation`, `test`, `release`, `unknown`): phân loại từ nội dung comment bằng keyword tiếng Nhật + Anh (`PHASES`/`PHASE_KEYWORDS` trong `metrics/classify.py`), duyệt theo thứ tự phase, khớp đầu tiên thắng; không khớp vào `unknown`. `unclassified` (nhãn nội dung) và `unknown` (phase) là hai khái niệm độc lập; sheet 6 của Excel là bảng chéo nhãn × phase.
+- **Kỳ báo cáo**: chế độ 1 tháng (`--month` / gọi `build_team_report(team, month)`) giữ nguyên: trend `prev_months + 1` tháng, retro so tháng trước. Chế độ kỳ (`--from-month`/`--to-month` hoặc mặc định toàn bộ data): scope ticket = hợp danh sách các tháng trong kỳ (dedupe), PR/comment lọc theo ngày trong kỳ, `current` tổng hợp trên biên kỳ, trend = các tháng trong kỳ, retro chỉ rule tuyệt đối (không so kỳ trước).
 - **Độ khó ticket**: điểm = story point + 0.5×số comment + dòng thay đổi/100 + file/10 + ngày mở/7; mức `low` < 3, `medium` < 8, còn lại `high` (`DIFFICULTY_LOW`/`DIFFICULTY_HIGH` trong `metrics/difficulty.py`). Báo cáo luôn hiển thị điểm trung bình từng thành phần. Mọi metric ticket chỉ tính trên đúng danh sách ticket của tháng đó.
 - **Lọc comment**: bot bị loại một lần ở `classify.filter_comments` (gắn thêm `label` và `phase`); metric luồng review (first review, comments/PR) tính cả review body rỗng, metric chất lượng chỉ tính comment có nhãn.
 - **Loại trừ mặc định**: Epic/Sub-task/Sub-issue không tính vào ticket (`EXCLUDED_ISSUE_TYPES` trong `metrics/report.py`); Backlog status `Resolved` (id 3) và `Closed` (id 4) đều tính là done.
@@ -104,4 +107,4 @@ metrics/excel_report.py # 6 sheet Excel cho manager (Excel Table, UTC naive, ch�
 make_demo_data.py     # sinh data giả deterministic để chạy thử report
 ```
 
-Design: `docs/superpowers/specs/2026-12-26-project-metrics-design.md`, `docs/superpowers/specs/2026-12-26-html-report-design.md`, `docs/superpowers/specs/2026-12-28-excel-report-design.md`
+Design: `docs/superpowers/specs/2026-12-26-project-metrics-design.md`, `docs/superpowers/specs/2026-12-26-html-report-design.md`, `docs/superpowers/specs/2026-12-28-excel-report-design.md`, `docs/superpowers/specs/2026-12-28-range-report-design.md`
